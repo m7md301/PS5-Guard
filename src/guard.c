@@ -19,6 +19,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -134,6 +135,26 @@ typedef struct {
 } guard_state;
 
 static guard_state G;
+
+/* Tiny append-only log for field diagnostics (writes only inside the data dir). */
+static void guard_log(const char *fmt, ...)
+{
+    char    path[GUARD_MAX_PATH + 32];
+    char    msg[400];
+    va_list ap;
+    FILE   *f;
+
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof(msg), fmt, ap);
+    va_end(ap);
+    snprintf(path, sizeof(path), "%s/guard.log", G.data_dir);
+    f = fopen(path, "a");
+    if (f) {
+        fprintf(f, "[%ld] %s\n", (long)time(NULL), msg);
+        fclose(f);
+    }
+}
+
 static pthread_mutex_t MU = PTHREAD_MUTEX_INITIALIZER;
 
 /* ---- small helpers ---------------------------------------------------- */
@@ -1250,7 +1271,7 @@ static void walk_file(const char *path, const struct stat *st, guard_list *out)
     uint8_t    magic[4];
     size_t     mlen = 0;
     int        fd;
-    uint8_t    buf[64 * 1024];
+    static uint8_t buf[64 * 1024]; /* scan runs one at a time: keep it off the stack */
     sha256_ctx ctx;
     ssize_t    n;
     int        err = 0;
@@ -1492,6 +1513,8 @@ static void *scan_thread(void *arg)
     for (i = 0; i < (size_t)G.nroots; i++)
         walk_dir(G.roots[i], 0, &cur);
     glist_sort(&cur);
+    guard_log("scan walked: files=%zu bytes_hashed=%llu elapsed_ms=%lld",
+              cur.n, (unsigned long long)G.bytes_hashed, (long long)(mono_ms() - start_ms));
 
     elapsed = mono_ms() - start_ms;
     if (elapsed < 0)
@@ -1522,6 +1545,7 @@ static void *scan_thread(void *arg)
         wr = write_file_atomic(report_path, rep.data, rep.len, werr,
                                sizeof(werr));
     }
+    guard_log("scan report: %s (wr=%d, %zu bytes)", wr == 0 ? "ok" : werr, wr, rep.len);
 
     pthread_mutex_lock(&MU);
     G.scanning = 0;
@@ -1592,11 +1616,21 @@ static int start_scan_locked(char *err, size_t errsz)
     G.current[0] = '\0';
     snprintf(G.last_state, sizeof(G.last_state), "running");
     G.last_error[0] = '\0';
-    if (pthread_create(&tid, NULL, scan_thread, NULL) != 0) {
-        G.scanning = 0;
-        copy_str(G.last_state, sizeof(G.last_state), old_state);
-        set_err(err, errsz, "failed to start scan thread");
-        return -1;
+    guard_log("scan requested: roots=%d", G.nroots);
+    {
+        pthread_attr_t attr;
+        int            rc;
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, 2u * 1024u * 1024u);
+        rc = pthread_create(&tid, &attr, scan_thread, NULL);
+        pthread_attr_destroy(&attr);
+        if (rc != 0) {
+            G.scanning = 0;
+            copy_str(G.last_state, sizeof(G.last_state), old_state);
+            set_err(err, errsz, "failed to start scan thread");
+            guard_log("scan thread start failed: rc=%d", rc);
+            return -1;
+        }
     }
     pthread_detach(tid);
     return 0;
