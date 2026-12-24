@@ -1,14 +1,26 @@
-# PS5 Guard — v0.1 PoC
+# PS5 Guard — v0.2
 
 «كاشف دخيل وتلاعب» لجهاز PS5 المعدّل: يلتقط حالة مجلدات الهومبري عبر **لقطة أساس (baseline)**،
 ثم يقارن كل فحص جديد ويصنّف الجديد/المعدّل/المحذوف، ويوسم الملفات الخطرة (ELF، سكربتات،
 مسارات أوتولود، وقواعد known-bad / known-good). الخطة الكاملة في `PLAN.md`.
 
-- **الشكل:** بيلود ELF (`ps5-guard.elf`) فيه سيرفر HTTP + واجهة ويب عربية RTL مدمجة (بدون أي أصول خارجية).
+- **الشكل:** بيلود ELF (`ps5-guard.elf`) فيه سيرفر HTTP + واجهة ويب عربية/إنجليزية (RTL/LTR) مدمجة
+  (بدون أي أصول خارجية).
 - **المنفذ:** 5920 افتراضيًا، ويمشي للأمام 5921..5929 إذا كان مشغولًا.
 - **البيانات:** `%GUARD_DATA%` أو `/data/ps5guard` (على بناء الهوست الافتراضي `./guard-data`).
 - **الكتابة:** لا يكتب إلا داخل مجلد البيانات: `guard.ini`, `baseline.json`, `report.json`, `rules/`.
-- **القراءة:** كل الملفات تُفتح للقراءة فقط؛ لا حذف ولا نقل ولا عزل في v0.1.
+- **القراءة:** كل الملفات تُفتح للقراءة فقط؛ لا حذف ولا نقل ولا عزل في v0.2.
+
+**جديد في v0.2:**
+- واجهة ثنائية اللغة: عربي (RTL) افتراضيًا للمتصفح العربي، وإنجليزي (LTR) لغيره، مع مبدّل لغة في
+  الهيدر يُحفظ في `localStorage` تحت `guard_lang` (وتجاوز للاختبار عبر `?lang=ar|en`).
+- **تدقيق الأوتولود:** `GET /api/autoload` يسرد pldmgr `autoload.txt` (الموجود/المفقود + ملفات كل
+  payload وهاشاتها)، وOnionHEN `payloads` (مع ملفات `*.auto_start`)، وetaHEN `payloads`/`daemons`،
+  ويوسم كل ELF حسب قواعد الثقة ويعدّ «ELF غير الموثوقة». قسم قابل للطي في الواجهة.
+- **قواعد الثقة:** بذرة `rules/known_good.txt` (8 هاشات إصدارات رسمية + ELF الخاص بـv0.1.0 = 9) و
+  `rules/known_bad.txt` (فارغ بعنوان) تُكتب في مجلد البيانات عند أول تشغيل فقط (تعديلاتك تبقى).
+  `GET /api/rules` + `POST /api/rules/reload` + بطاقة في الواجهة. وسكربت
+  `scripts/fetch_trust_hashes.py` لتحديث قائمة الموثوق من GitHub Releases.
 
 ## البناء والاختبار
 
@@ -16,10 +28,22 @@
 cd projects/ps5-guard
 make            # ps5-guard.elf (يحتاج PS5_PAYLOAD_SDK، افتراضيًا /opt/ps5-payload-sdk)
 make host       # build/guard-host (لينكس عادي، نفس الكود مع -DHOST_BUILD)
-make test       # اختبار دخان كامل عبر HTTP + python3 asserts (يطبع PASS — 24 checks)
+make test       # اختبار دخان كامل عبر HTTP + python3 asserts (يطبع PASS — 28 checks)
 ```
 
-`make` يدمج `web/index.html` عبر `xxd -i -n GUARD_UI_HTML` في `build/assets.c`.
+`make` يدمج `web/index.html` عبر `xxd -i -n GUARD_UI_HTML` في `build/assets.c`، ويدمج
+`rules/known_good.txt` و`rules/known_bad.txt` في `build/rules_seed.c` (بذرة أول تشغيل).
+
+### تحديث قائمة الموثوق (اختياري)
+
+```sh
+python3 scripts/fetch_trust_hashes.py          # GITHUB_TOKEN اختياري لرفع حد الـAPI
+```
+
+يجلب أحدث إصدار رسمي من مشاريع PS5 هومبري مختارة (ShadowMountPlus، nanoDNS، etaHEN، OnionHEN،
+kstuff-ng، adblock-ps5، elfldr، ftpsrv)، يحسب SHA-256 للملفات المنزّلة، ويكتب
+`rules/known_good.txt` بصيغة `<sha256>  <name>`. أعد البناء (`make`) لنقل البذرة الجديدة؛
+الملف الموجود في مجلد البيانات **لا** يُستبدل تلقائيًا — انسخه يدويًا أو احذفه قبل التشغيل.
 
 ### تشغيل الهوست يدويًا
 
@@ -31,7 +55,12 @@ make test       # اختبار دخان كامل عبر HTTP + python3 asserts (
 
 خيارات CLI: `--data DIR`, `--port N`, `--bind ADDR`, `--roots CSV`, `--no-autoscan`,
 `--autoscan-delay-ms N`, `--help`. متغيرات البيئة: `GUARD_DATA`, `GUARD_PORT`, `GUARD_BIND`,
-`GUARD_ROOTS`, `GUARD_NO_AUTOSCAN`. الأولوية: CLI > البيئة > `guard.ini` > الافتراضي.
+`GUARD_ROOTS`, `GUARD_NO_AUTOSCAN`, `GUARD_SYSROOT`. الأولوية: CLI > البيئة > `guard.ini` > الافتراضي.
+
+`GUARD_SYSROOT` (افتراضيًا فارغ): بادئة تُلحق بمسارات الكونسول المطلقة التي يقرأها تدقيق الأوتولود
+(`/data/pldmgr`, `/data/OnionHEN`, `/data/etaHEN`). على الكونسول اتركه فارغًا؛ على الهوست اضبطه
+على مجلد فيكستشر مثل `/tmp/guard-fixture` ليقرأ `<sysroot>/data/pldmgr/autoload.txt` وهكذا.
+لا يؤثر على `roots` الخاصة بالفحص العادي.
 
 ## التشغيل على الكونسول (مُختبر على FW 13.60)
 
@@ -71,10 +100,18 @@ roots=/data/homebrew,/data/OnionHEN/payloads,/data/etaHEN/payloads,/data/pldmgr/
 
 ## القواعد: `rules/`
 
-- `rules/known_bad.txt` و`rules/known_good.txt` (اختياريان؛ قد لا يوجدان).
+- `rules/known_bad.txt` و`rules/known_good.txt` في مجلد البيانات.
+- **البذرة (v0.2):** `rules/known_good.txt` و`rules/known_bad.txt` في المستودع تُدمجان في البايلود
+  (`build/rules_seed.c`) وتُكتبان في `<data>/rules/` عند أول تشغيل إذا لم توجدا. الملفان الموجودان
+  لا يُلمسان أبدًا، فتعديلات المستخدم تبقى بعد التحديث.
+- بذرة `known_good.txt` الحالية: 8 هاشات من إصدارات GitHub الرسمية (ShadowMountPlus، nanoDNS،
+  etaHEN 2.5B، OnionHEN، kstuff-ng، adblock-ps5، elfldr، ftpsrv) + هاش `ps5-guard.elf` v0.1.0.
+  `known_bad.txt` يبدأ بتعليقات فقط. حدّث القائمة عبر `scripts/fetch_trust_hashes.py`.
 - كل سطر: هاش SHA-256 hex (64 خانة)؛ يمكن وضع `# تعليق` أو اسم بعد الهاش.
 - تُقرأ عند بناء كل تقرير. أي ملف (جديد أو معدّل) هاشه في `known_bad` يُوسم `known-bad`
   ويدخل قائمة المشبوه. `known-good` وسم أخضر لا يمنع الشك.
+- `GET /api/rules` يعيد القراءة من القرص (الأعداد + وقت آخر تعديل + المسارات)، و
+  `POST /api/rules/reload` يعيد القراءة أيضًا ويُستخدم من زر الواجهة.
 
 ## API
 
@@ -86,13 +123,29 @@ roots=/data/homebrew,/data/OnionHEN/payloads,/data/etaHEN/payloads,/data/pldmgr/
 | POST | `/api/scan` | `202 {ok:true,started:true}` أو `409 scan in progress` |
 | POST | `/api/baseline` | `200 {ok:true,files,time,time_epoch}` أو `409 scan first` |
 | POST | `/api/enabled` | الجسم `{"enabled":true\|false}` → `200 {ok:true,enabled,enabled_time,enabled_time_text}`؛ جسم غير صالح → 400 |
+| GET | `/api/autoload` | تدقيق الأوتولود: `{ok,time,meta:{autoload_enabled,autoload_delay},entries:[{source,id,path,status,files:[{name,size,sha256,elf,flags}]}],summary:{entries,present,missing,files,unknown_elfs}}` |
+| GET | `/api/rules` | `{ok,known_good,known_bad,updated,updated_epoch,paths:{known_good,known_bad},files:{...}}` |
+| POST | `/api/rules/reload` | يعيد قراءة ملفّي القواعد من القرص ويعيد نفس شكل `/api/rules` |
 | أي | `/api/*` غير معروف | `404 {ok:false,error}` |
 | — | استدعاء GET لمسارات POST | `405 {ok:false,error}` |
 
 - كل الاستجابات `Connection: close` (مثل ps5-storage-analyzer) و`Cache-Control: no-store`.
 - `last_scan.state`: `never` | `running` | `done` | `error`.
 - `HEAD` مدعوم (يرجع الترويسات مع `Content-Length` الحقيقي وبدون جسم).
-- لا توجد مصادقة في v0.1 — السيرفر للشبكة المحلية فقط (لا تفتح المنفذ للإنترنت).
+- لا توجد مصادقة حتى v0.2 — السيرفر للشبكة المحلية فقط (لا تفتح المنفذ للإنترنت).
+
+**تدقيق الأوتولود (`/api/autoload`):**
+- **pldmgr:** يقرأ `<sysroot>/data/pldmgr/autoload.txt` (سطور مُقلَّمة؛ يتجاهل الفارغ و`#` و`!`).
+  كل سطر معرّف مثل `repo/kstuff-ng@e8cce5d1` أو `local/ps5switch`، ومجلده
+  `<sysroot>/data/pldmgr/payloads/<id>`. موجود → `status:"present"` مع ملفات عادية حتى عمق 2
+  (بدون المخفية) وهاش لكل ملف ≤128 MiB؛ غير موجود → `status:"missing"` و`files:[]`.
+  `pldmgr_config.txt` يزوّد `meta.autoload_enabled` (bool أو null) و`meta.autoload_delay` (نص أو null).
+- **OnionHEN:** `<sysroot>/data/OnionHEN/payloads` → دخول واحد `id:"payloads"` (يتضمن ملفات
+  `*.auto_start`). **etaHEN:** `<sysroot>/data/etaHEN/payloads` و`<sysroot>/data/etaHEN/daemons`
+  → دخول لكل مجلد (`id` باسم المجلد). المجلدات غير الموجودة أو الفارغة تُتجاهل بهدوء.
+- كل ملف: `{name,size,sha256,elf,flags}`؛ `elf` من سحر `0x7fELF` أو الامتداد `.elf/.bin`؛
+  `flags` من قواعد الثقة فقط (`known-good`/`known-bad`). `summary.unknown_elfs` = عدد ملفات ELF
+  في الدخول الموجودة التي لا تحمل أيًّا من الوسمين. لا سجل تاريخي — لقطة حالية فقط.
 
 ## الفحص والمقارنة والتصنيف
 
@@ -106,7 +159,7 @@ roots=/data/homebrew,/data/OnionHEN/payloads,/data/etaHEN/payloads,/data/pldmgr/
 **التقرير (`report.json`):**
 ```json
 {
-  "ok": true, "version": "0.1.0", "time": "...", "time_epoch": 0,
+  "ok": true, "version": "0.2.0", "time": "...", "time_epoch": 0,
   "elapsed_ms": 5, "files": 4, "bytes_hashed": 123,
   "roots": ["..."], "has_baseline": true, "baseline_time": "...", "baseline_epoch": 0,
   "counts": {"added": 2, "changed": 1, "removed": 1, "suspicious": 3, "files": 4},
@@ -133,41 +186,79 @@ roots=/data/homebrew,/data/OnionHEN/payloads,/data/etaHEN/payloads,/data/pldmgr/
 
 ## واجهة الويب
 
-- عربية RTL (`<html lang="ar" dir="rtl">`)، داكنة، متوافقة مع الجوال، بدون موارد خارجية.
-- مفتاح كبير ON/OFF: أخضر «ON — الحماية شغّالة»، أحمر «OFF — الحماية متوقفة»
-  مع شريط أحمر «الحماية متوقفة — الكونسول غير مراقب الآن» عند الإيقاف. نقرة واحدة = تبديل
-  (بدون تأكيد ثقيل)، ويُعرض وقت آخر تغيير محليًا `HH:MM YYYY-MM-DD`.
-- أزرار: «افحص الآن»، «تعيين كلقطة أساس» (يُعطَّل حتى يكتمل فحص في هذه الجلسة).
+- **ثنائية اللغة (v0.2):** عربية RTL أو إنجليزية LTR، داكنة، متوافقة مع الجوال، بدون موارد خارجية.
+  اللغة الافتراضية من `navigator.language`: يبدأ بـ`ar` → عربي، وإلا إنجليزي. مبدّل في الهيدر
+  «العربية | English» يضبط `lang`/`dir` ويعيد رسم كل النصوص، والاختيار يُحفظ في
+  `localStorage["guard_lang"]`. لتجاوز الاختبار: `/?lang=ar` أو `/?lang=en` (لا يُحفظ).
+- مفتاح كبير ON/OFF: أخضر «ON — الحماية شغّالة» (ع) / «ON — protection is active» (EN)
+  مع العنوان الفرعي، وأحمر «OFF — الحماية متوقفة» / «OFF — protection is off»، وشريط أحمر
+  «الحماية متوقفة — الكونسول غير مراقب الآن» / «Protection is OFF — console is not monitored».
+  نقرة واحدة = تبديل (بدون تأكيد ثقيل)، ويُعرض وقت آخر تغيير محليًا `HH:MM YYYY-MM-DD`.
+- أزرار: «افحص الآن» / «Scan now»، «تعيين كلقطة أساس» / «Set baseline» (يُعطَّل حتى يكتمل فحص
+  في هذه الجلسة).
 - استطلاع: كل 2 ثانية أثناء الفحص، وكل 10 ثوانٍ عند الخمول (3 ثوانٍ عند انقطاع الاتصال).
 - عرض: معلومات اللقطة، آخر فحص (الوقت/السرعة/الحجم)، بطاقات جديد/معدّل/محذوف/مشبوه،
   قائمة المشبوه (مسار + وسوم + حجم)، وقوائم قابلة للطي للجديد/المعدّل/المحذوف
   (أول 100 عنصر ثم «وأكثر — N عنصرًا إضافيًا»). المشبوه يُبرز بالأحمر.
 - تلميح خطوات البداية عند غياب اللقطة، وملاحظة عند تغيّر اللقطة بعد آخر فحص.
+- **قسم «الأوتولود / Autoload» (v0.2):** قابل للطي بعد قائمة المشبوه؛ سطر ملخص (العناصر،
+  الموجود/المفقود، الملفات، ELF غير الموثوقة) ثم دخول لكل مصدر (شارة pldmgr/OnionHEN/etaHEN،
+  المعرّف، الحالة، عدد الملفات). الأحمر للمفقود أو ما فيه ELF غير موثوقة أو known-bad، والأخضر
+  عندما تكون كل ملفات ELF موثوقة. لكل دخول قائمة ملفات قابلة للطي (الاسم، الحجم، أول 16 من
+  الهاش، وسوم). يُحدَّث عند التحميل وبعد كل فحص وبعد إعادة تحميل القواعد؛ إن أعاد API خطأ 404
+  (نسخة أقدم) يُخفى القسم.
+- **بطاقة «قواعد الثقة / Trust lists» (v0.2):** قرب الأسفل؛ عدّادا known-good و known-bad + وقت
+  آخر تحديث + زر «إعادة تحميل» (`POST /api/rules/reload`) يعيد قراءة الملفات ويحدّث الأوتولود.
+- وسوم الملفات: `elf` → «ملف ELF»/«ELF file»؛ `script` → «سكربت»/«script»؛ `autoload-path` →
+  «مسار أوتلود»/«autoload path»؛ `known-bad` → «خبيث معروف»/«known bad»؛ `known-good` →
+  «موثوق»/«known good».
+
+### لقطات v0.2
+
+`docs/screenshots/` (Chromium headless 157، 2026-12-24):
+- `ar-on-1280x900.png`, `ar-off-1280x900.png` — عربي ON/OFF على سطح المكتب.
+- `en-on-1280x900.png`, `en-off-1280x900.png` — إنجليزي ON/OFF على سطح المكتب.
+- `ar-on-390x844.png`, `en-on-390x844.png`, `ar-off-390x844.png`, `en-off-390x844.png` — جوال.
+- `ar-autoload-open-1280x900.png`, `en-autoload-open-1280x900.png` — قسم الأوتولود مفتوح.
+- `ar-trust-1280x900.png`, `en-trust-1280x900.png` — بطاقة قواعد الثقة.
+- `ar-autoload-files-1280x1400.png`, `en-autoload-files-1280x1400.png` — كل ملفات الأوتولود ووسومها.
 
 ## الاختبار (`make test`)
 
 `tests/host-test.sh` يشغّل `build/guard-host` على `127.0.0.1:17xxx` مع `GUARD_DATA` مؤقت
-وفيكستشرات (`a.txt`, `fake.elf` بسحر ELF, `sub/dir/data.bin`) ويتحقق عبر `curl` + `python3`:
+وفيكستشرات (`a.txt`, `fake.elf` بسحر ELF, `sub/dir/data.bin`)، و`GUARD_SYSROOT` مؤقت
+لفيكستشر شجرة الأوتولود، ويتحقق عبر `curl` + `python3`:
 
 1. الحالة الابتدائية، `409 scan first` قبل أول فحص، رفض جسم `/api/enabled` غير الصالح.
 2. الفحص الأول: `state=done`, 3 ملفات، تقرير بلا لقطة (`note`, added=3, suspicious=2)،
    ومطابقة هاش `a.txt` مع `hashlib`.
 3. إنشاء اللقطة والتحقق من بنية `baseline.json` وتحديث الحالة.
 4. تبديل `enabled=false` ثم `true`: الاستجابة، `guard.ini` (مع بقاء تعليق ومفتاح `custom_key` و`port`/`roots`).
-5. إضافة `payloads/new.elf` + تعديل `fake.elf` + حذف `data.bin` + كتابة قاعدتي known-bad/known-good:
+5. تدقيق الأوتولود: `pldmgr` معرّف موجود بملف `.elf` (هاش يطابق `hashlib`) وآخر مفقود، تجاوز
+   المخفية و`#`/`!`، `pldmgr_config.txt` → meta، `OnionHEN/payloads/x.elf.auto_start`،
+   `etaHEN/daemons/util.elf`، مجلد غائب يُتجاهل، والملخص (`entries=4, present=3, missing=1,
+   files=4, unknown_elfs=3`).
+6. بذرة القواعد: ملفّا `rules/*.txt` نُسخا حرفيًا إلى مجلد البيانات، و`/api/rules` يعطي عدد
+   known-good المطابق للبذرة (≥ 4) و known-bad=0 مع `updated` و`paths`.
+7. إضافة `payloads/new.elf` + تعديل `fake.elf` + حذف `data.bin` + كتابة قاعدتي known-bad/known-good:
    الفحص الثاني يعطي `added=1 changed=1 removed=1 suspicious=2`، وسوم `new.elf`
    (`elf`, `autoload-path`, `known-bad`) و`fake.elf` (`elf`, `known-good`)، و`prev` صحيح.
-6. 404 لمسار API مجهول، 405 لـ GET على `/api/scan`، وفحص الـ UI: RTL، النصوص المطلوبة،
+8. `POST /api/rules/reload` بعد تعديل الملفات → 200 و`known_good=1, known_bad=1`.
+9. 404 لمسار API مجهول، 405 لـ GET على `/api/scan`، وفحص الـ UI: RTL، النصوص المطلوبة،
    عدم وجود موارد خارجية، تطابق `Content-Length` مع الجسم في HEAD.
-7. fallback المنفذ: نسخة ثانية على نفس المنفذ تنتقل إلى `PORT+1`.
-8. إعادة تعيين اللقطة، ثم إعادة تشغيل مع `enabled=1` ولقطة → فحص تلقائي بعد 300ms وتقرير نظيف.
-9. إعادة تشغيل مع `enabled=0` → لا فحص تلقائي بعد 1.3s، ثم «افحص الآن» اليدوي يعمل.
-10. ملف sparse أكبر من 128 MiB → `big=true` و`sha256:""` ولا يُهشَّ (bytes_hashed صغيرة).
+10. HTML المدمج يحتوي نصوصًا عربية وإنجليزية (`Protection is OFF`، «الحماية متوقفة»…)،
+    مبدّل اللغة و`guard_lang` و`navigator.language`.
+11. fallback المنفذ: نسخة ثانية على نفس المنفذ تنتقل إلى `PORT+1`.
+12. إعادة تعيين اللقطة، ثم إعادة تشغيل مع `enabled=1` ولقطة → فحص تلقائي بعد 300ms وتقرير نظيف.
+13. إعادة تشغيل مع `enabled=0` → لا فحص تلقائي بعد 1.3s، ثم «افحص الآن» اليدوي يعمل.
+14. ملف sparse أكبر من 128 MiB → `big=true` و`sha256:""` ولا يُهشَّ (bytes_hashed صغيرة).
 
-## القيود المعروفة في v0.1
+النتيجة الحالية: **PASS — 28 checks**.
+
+## القيود المعروفة في v0.2
 
 - **بدون مصادقة/تشفير**: للشبكة المحلية فقط. لا تعرّض المنفذ للإنترنت.
-- **بدون عزل/حذف**: يكتشف ويعرض فقط (العزل في PLAN v0.2).
+- **بدون عزل/حذف**: يكتشف ويعرض فقط (العزل ما زال مخططًا في PLAN).
 - **`enabled`** يتحكم حاليًا بفحص الإقلاع التلقائي فقط؛ الفحص اليدوي متاح دائمًا. تغيير
   `enabled` لا يوقف فحصًا جاريًا ولا يبدأ فحصًا فوريًا.
 - **اللقطة API**: تحتاج فحصًا مكتملًا في نفس تشغيل السيرفر (بعد إعادة التشغيل: افحص أولًا).
@@ -179,6 +270,10 @@ roots=/data/homebrew,/data/OnionHEN/payloads,/data/etaHEN/payloads,/data/pldmgr/
 - **بدون مراقبة لحظية** (watch/daemon) ولا Aho-Corasick أو فحص imports في هذا الإصدار.
 - **الوسوم استدلالية**: امتداد `.bin` يُوسم `elf` حتى لو لم يكن ELF، وكل مسار تحت
   `/payloads/` يُوسم `autoload-path` (حسب تعريف v0.1).
-- **قواعد known-bad/good** تُقرأ من ملفات نصية محلية فقط (بدون تحديث من GitHub).
+- **قواعد known-bad/good** تُقرأ من ملفات نصية محلية؛ التحديث من GitHub يدوي عبر
+  `scripts/fetch_trust_hashes.py` ثم إعادة البناء/نسخ الملف (لا تحديث ذاتي من الشبكة).
+- **تدقيق الأوتولود** لقطة حالية عند الطلب (لا مراقبة مستمرة ولا سجل تاريخي)، ويعتمد على
+  `GUARD_SYSROOT` لاختبار الهوست. ملفات pldmgr الأكبر من 128 MiB تُوسم ELF بلا هاش.
+- **الواجهة** تحفظ اللغة في `localStorage` فقط (لا مزامنة بين الأجهزة)؛ `?lang=` للاختبار فقط.
 - **`guard.ini`** يُنشأ تلقائيًا عند أول تشغيل بالقيم الفعلية (المسارات/المنفذ الفعليين).
 - **السجلات** إلى stdout فقط (لا ملف log بعد).

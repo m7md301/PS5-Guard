@@ -38,6 +38,18 @@ button{font-family:inherit}
 .brand h1{margin:0; font-size:18px; line-height:1.2; letter-spacing:.2px; direction:ltr}
 .brand .sub{font-size:11px; color:var(--muted); margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:62vw}
 .ver{font-size:10px; color:var(--green); border:1px solid rgba(47,227,164,.3); background:rgba(47,227,164,.08); padding:1px 6px; border-radius:999px; direction:ltr; display:inline-block; margin-inline-start:4px; font-weight:700}
+.topright{display:flex; align-items:center; gap:8px; flex-wrap:wrap; justify-content:flex-end; flex:0 0 auto}
+.lang{
+  display:flex; align-items:center; flex:0 0 auto; border:1px solid var(--line); border-radius:999px;
+  overflow:hidden; background:#0b141f;
+}
+.lang button{
+  appearance:none; -webkit-appearance:none; border:0; background:transparent; color:var(--muted);
+  font-size:11px; font-weight:700; line-height:1.4; padding:4px 9px; cursor:pointer;
+}
+.lang button + button{border-inline-start:1px solid var(--line)}
+.lang button.on{background:rgba(47,227,164,.15); color:#9af2d4}
+.lang button:focus-visible{outline:2px solid rgba(111,178,255,.7); outline-offset:-2px}
 .conn{
   flex:0 0 auto; font-size:11px; font-weight:700; padding:4px 10px; border-radius:999px; white-space:nowrap;
   border:1px solid rgba(47,227,164,.3); color:#9af2d4; background:rgba(47,227,164,.08);
@@ -50,7 +62,7 @@ main{max-width:960px; margin:0 auto; padding:14px 14px 0; display:flex; flex-dir
 
 /* ---- power switch ---- */
 .power{
-  width:100%; display:flex; align-items:center; gap:16px; padding:17px 19px; text-align:right; cursor:pointer;
+  width:100%; display:flex; align-items:center; gap:16px; padding:17px 19px; text-align:start; cursor:pointer;
   border-radius:22px; border:2px solid var(--line); background:var(--panel); color:var(--txt);
   transition:background .2s,border-color .2s,box-shadow .2s,transform .06s;
 }
@@ -71,15 +83,16 @@ main{max-width:960px; margin:0 auto; padding:14px 14px 0; display:flex; flex-dir
   background:rgba(255,255,255,.16); transition:background .2s;
 }
 .knob::after{
-  content:""; position:absolute; top:4px; right:4px; width:28px; height:28px; border-radius:50%;
+  content:""; position:absolute; top:4px; inset-inline-start:4px; width:28px; height:28px; border-radius:50%;
   background:#fff; box-shadow:0 2px 8px rgba(0,0,0,.35); transition:transform .2s;
 }
 .power.on .knob{background:rgba(47,227,164,.32)}
 .power.off .knob{background:rgba(255,98,98,.35)}
-.power.on .knob::after{transform:translateX(-30px)}
+[dir="rtl"] .power.on .knob::after{transform:translateX(-30px)}
+[dir="ltr"] .power.on .knob::after{transform:translateX(30px)}
 .ptxt{min-width:0}
 .ptxt b{display:block; font-size:21px; line-height:1.3; letter-spacing:.1px}
-.ptxt small{display:block; font-size:11.5px; margin-top:2px; color:rgba(255,255,255,.68); direction:ltr; text-align:right}
+.ptxt small{display:block; font-size:11.5px; margin-top:2px; color:rgba(255,255,255,.68); direction:ltr; text-align:start}
 .powerMeta{display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap; padding:0 4px; font-size:11.5px; color:var(--muted)}
 .powerMeta b{color:#cfe0ef; font-weight:600; direction:ltr; unicode-bidi:isolate}
 
@@ -94,11 +107,10 @@ main{max-width:960px; margin:0 auto; padding:14px 14px 0; display:flex; flex-dir
 .actions{display:flex; gap:10px; flex-wrap:wrap}
 .btn{
   flex:1 1 210px; min-height:60px; padding:9px 14px; border-radius:16px; cursor:pointer;
-  display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px;
+  display:flex; align-items:center; justify-content:center; gap:2px;
   font-size:16.5px; font-weight:700; color:var(--txt); border:1px solid var(--line); background:var(--panel);
   transition:transform .06s,filter .15s,opacity .15s;
 }
-.btn small{font-size:10.5px; font-weight:500; letter-spacing:.4px; opacity:.65; text-transform:uppercase}
 .btn:active{transform:scale(.992)}
 .btn:focus-visible{outline:3px solid rgba(111,178,255,.7); outline-offset:2px}
 .btn.primary{
@@ -107,6 +119,14 @@ main{max-width:960px; margin:0 auto; padding:14px 14px 0; display:flex; flex-dir
 }
 .btn.ghost{background:linear-gradient(180deg,#101c29,#0c141e)}
 .btn:disabled{opacity:.42; cursor:not-allowed; filter:saturate(.5); box-shadow:none}
+.btn-sm{
+  min-height:34px; padding:6px 13px; border-radius:10px; cursor:pointer; color:var(--txt);
+  border:1px solid var(--line); background:linear-gradient(180deg,#101c29,#0c141e);
+  font-size:12.5px; font-weight:700; transition:transform .06s,opacity .15s;
+}
+.btn-sm:active{transform:scale(.985)}
+.btn-sm:focus-visible{outline:3px solid rgba(111,178,255,.7); outline-offset:2px}
+.btn-sm:disabled{opacity:.45; cursor:not-allowed}
 
 /* ---- cards ---- */
 .card{
@@ -114,7 +134,6 @@ main{max-width:960px; margin:0 auto; padding:14px 14px 0; display:flex; flex-dir
   border-radius:var(--radius); padding:14px 16px;
 }
 .card h2{margin:0 0 8px; font-size:15px; display:flex; align-items:center; gap:8px; flex-wrap:wrap}
-.card h2 small{font-size:10.5px; font-weight:500; color:var(--dim); letter-spacing:.4px; text-transform:uppercase}
 .grid{display:grid; grid-template-columns:repeat(auto-fit,minmax(230px,1fr)); gap:11px}
 .k{font-size:11.5px; color:var(--muted); margin-bottom:3px}
 .v{font-size:17px; font-weight:700; line-height:1.35}
@@ -128,7 +147,6 @@ main{max-width:960px; margin:0 auto; padding:14px 14px 0; display:flex; flex-dir
 }
 .count .num{font-size:29px; font-weight:800; line-height:1.1; font-variant-numeric:tabular-nums; letter-spacing:.2px}
 .count .lbl{font-size:12.5px; color:var(--muted); margin-top:4px; font-weight:600}
-.count .lbl small{display:block; font-size:9.5px; font-weight:500; opacity:.65; letter-spacing:.4px; text-transform:uppercase; margin-top:1px}
 .count.added .num{color:var(--blue)}
 .count.changed .num{color:var(--amber)}
 .count.removed .num{color:#9fb2c4}
@@ -171,7 +189,7 @@ main{max-width:960px; margin:0 auto; padding:14px 14px 0; display:flex; flex-dir
 .itop{display:flex; align-items:center; gap:5px; flex-wrap:wrap; margin-bottom:5px}
 .size{margin-inline-start:auto; font-size:11px; color:var(--muted); font-variant-numeric:tabular-nums; direction:ltr; white-space:nowrap}
 .path{font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; color:#d6e5f2; direction:ltr; text-align:left; unicode-bidi:isolate; word-break:break-all; overflow-wrap:anywhere}
-.meta{margin-top:3px; font-size:10.5px; color:var(--dim); direction:ltr; text-align:left; unicode-bidi:plaintext; word-break:break-word}
+.meta{margin-top:3px; font-size:10.5px; color:var(--dim); unicode-bidi:plaintext; word-break:break-word}
 .badge{display:inline-flex; align-items:center; padding:2px 8px; border-radius:999px; font-size:10.5px; font-weight:700; line-height:1.55; white-space:nowrap; border:1px solid transparent}
 .badge.added{background:rgba(111,178,255,.15); color:#b6d8ff; border-color:rgba(111,178,255,.36)}
 .badge.changed{background:rgba(246,184,74,.14); color:#ffd58c; border-color:rgba(246,184,74,.36)}
@@ -181,8 +199,11 @@ main{max-width:960px; margin:0 auto; padding:14px 14px 0; display:flex; flex-dir
 .flag.amber{background:rgba(246,184,74,.12); color:#ffd58c; border-color:rgba(246,184,74,.36)}
 .flag.green{background:rgba(47,227,164,.1); color:#9af2d4; border-color:rgba(47,227,164,.32)}
 .flag.blue{background:rgba(111,178,255,.12); color:#b6d8ff; border-color:rgba(111,178,255,.34)}
-.pill{font-size:10.5px; font-weight:700; padding:1px 8px; border-radius:999px; background:#142233; color:var(--muted); border:1px solid var(--line); font-variant-numeric:tabular-nums}
+.pill{font-size:10.5px; font-weight:700; padding:1px 8px; border-radius:999px; background:#142233; color:var(--muted); border:1px solid var(--line); font-variant-numeric:tabular-nums; display:inline-flex; align-items:center; line-height:1.6}
 .pill.danger{background:rgba(255,98,98,.15); color:#ffb9b9; border-color:rgba(255,98,98,.42)}
+.pill.src{background:rgba(111,178,255,.12); color:#b6d8ff; border-color:rgba(111,178,255,.34)}
+.pill.ok{background:rgba(47,227,164,.1); color:#9af2d4; border-color:rgba(47,227,164,.32)}
+.pill.bad{background:rgba(255,98,98,.15); color:#ffb9b9; border-color:rgba(255,98,98,.42)}
 .empty{font-size:12.5px; color:var(--muted); padding:11px 10px; text-align:center; border:1px dashed var(--line); border-radius:11px; margin-top:8px; line-height:1.7}
 .empty.good{color:#9af2d4; border-color:rgba(47,227,164,.3); background:rgba(47,227,164,.04)}
 .more{font-size:11.5px; color:var(--muted); text-align:center; padding:8px 6px 2px}
@@ -195,12 +216,63 @@ main{max-width:960px; margin:0 auto; padding:14px 14px 0; display:flex; flex-dir
   display:flex; align-items:center; gap:8px; user-select:none; -webkit-user-select:none;
 }
 .details summary::-webkit-details-marker{display:none}
-.details summary small{font-size:10.5px; font-weight:500; color:var(--dim); letter-spacing:.4px; text-transform:uppercase}
 .details summary::after{content:"▾"; margin-inline-start:auto; color:var(--muted); font-size:13px; transition:transform .15s}
 .details[open] summary::after{transform:rotate(180deg)}
 .details summary:focus-visible{outline:3px solid rgba(111,178,255,.7); outline-offset:-3px}
 .details .body{padding:0 13px 13px}
 .details .body .empty{margin-top:0}
+
+/* ---- autoload audit ---- */
+.al-summary{display:flex; flex-wrap:wrap; gap:7px 14px; padding:2px 2px 10px; font-size:11.5px; color:var(--muted)}
+.al-stat{display:inline-flex; align-items:baseline; gap:5px}
+.al-stat b{font-size:14px; color:var(--txt); font-weight:700; font-variant-numeric:tabular-nums}
+.al-stat.bad b{color:var(--red)}
+.al-entry{
+  border:1px solid var(--line); border-radius:12px; background:#0a131e;
+  border-inline-start:3px solid var(--line); overflow:hidden;
+}
+.al-entry + .al-entry{margin-top:8px}
+.al-entry.red{
+  border-color:rgba(255,98,98,.42); border-inline-start-color:var(--red);
+  background:linear-gradient(90deg,rgba(110,18,26,.36),rgba(36,11,15,.25));
+}
+.al-entry.good{border-inline-start-color:var(--green)}
+.al-entry > summary{
+  list-style:none; cursor:pointer; display:block; position:relative;
+  padding:9px 11px; user-select:none; -webkit-user-select:none;
+}
+.al-entry > summary::-webkit-details-marker{display:none}
+.al-srow{display:flex; align-items:center; gap:6px; flex-wrap:wrap; padding-inline-end:18px}
+.al-entry > summary::after{content:"▾"; position:absolute; inset-inline-end:11px; top:11px; color:var(--muted); font-size:12px; transition:transform .15s}
+.al-entry[open] > summary::after{transform:rotate(180deg)}
+.al-entry > summary:focus-visible{outline:3px solid rgba(111,178,255,.7); outline-offset:-3px}
+.al-id{font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; color:#d6e5f2; word-break:break-all}
+.al-count{font-size:11px; color:var(--muted); white-space:nowrap}
+.al-path-inline{
+  display:block; padding:4px 0 0; margin:0; font:10.5px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  color:var(--dim); direction:ltr; text-align:left; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  unicode-bidi:isolate;
+}
+.al-entry[open] .al-path-inline{display:none}
+.al-body{padding:0 11px 10px; border-top:1px dashed var(--line)}
+.al-path{margin:8px 0 2px; font:11px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; color:var(--dim); direction:ltr; text-align:left; word-break:break-all; unicode-bidi:isolate}
+.al-file{padding:8px 0 7px; border-bottom:1px dashed rgba(30,48,66,.6)}
+.al-file:last-child{border-bottom:0; padding-bottom:2px}
+.al-frow{display:flex; align-items:center; gap:8px; flex-wrap:wrap}
+.al-name{font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; color:#d6e5f2; word-break:break-all}
+.al-frow .size{margin-inline-start:auto}
+.al-fmeta{display:flex; align-items:center; gap:5px; flex-wrap:wrap; margin-top:5px}
+.al-hash{font:10.5px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; color:var(--dim)}
+.al-body .empty{margin-top:8px}
+
+/* ---- trust lists ---- */
+.trustRow{display:flex; align-items:center; gap:16px; flex-wrap:wrap}
+.trustStat{display:flex; flex-direction:column; gap:1px; min-width:92px}
+.trustStat b{font-size:19px; line-height:1.2; font-variant-numeric:tabular-nums}
+.trustStat.good b{color:var(--green)}
+.trustStat.bad b{color:#ffb9b9}
+.trustStat.bad.zero b{color:var(--dim)}
+.trustRow .btn-sm{margin-inline-start:auto}
 
 .toast{
   position:fixed; z-index:60; left:50%; bottom:18px; max-width:92vw; padding:11px 18px; border-radius:999px;
@@ -216,16 +288,27 @@ footer .roots{unicode-bidi:plaintext; word-break:break-word}
 footer .roots span[dir="ltr"]{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:10.5px; color:#8298ad}
 
 @media (max-width:560px){
+  .top{padding:9px 10px; gap:8px}
+  .brand{gap:8px}
+  .logo{width:34px; height:34px; border-radius:10px}
+  .logo svg{width:20px; height:20px}
+  .brand h1{font-size:16px}
+  .brand .sub{display:none}
+  .topright{gap:6px}
+  .lang button{font-size:10.5px; padding:3px 7px}
+  .conn{font-size:10px; padding:3px 8px}
   .counts{grid-template-columns:repeat(2,minmax(0,1fr))}
   .ptxt b{font-size:18px}
   .knob{width:58px; height:32px}
   .knob::after{width:24px; height:24px}
-  .power.on .knob::after{transform:translateX(-26px)}
-  .brand .sub{display:none}
+  [dir="rtl"] .power.on .knob::after{transform:translateX(-26px)}
+  [dir="ltr"] .power.on .knob::after{transform:translateX(26px)}
   .pmeta{grid-template-columns:1fr 1fr 1fr; gap:6px}
   .prow{padding:6px 7px}
   .prow b{font-size:12.5px}
   .card{padding:12px 12px}
+  .trustRow{gap:10px}
+  .trustStat{min-width:78px}
 }
 @media (prefers-reduced-motion:reduce){
   .progress .pbar i, .spin{animation:none}
@@ -241,91 +324,117 @@ footer .roots span[dir="ltr"]{font-family:ui-monospace,SFMono-Regular,Menlo,Cons
     </div>
     <div>
       <h1>PS5 Guard</h1>
-      <div class="sub">حارس الكونسول — كشف الدخلاء والتلاعب<span class="ver" id="ver">v0.1.0</span></div>
+      <div class="sub"><span data-i18n="tagline">حارس الكونسول — كشف الدخلاء والتلاعب</span><span class="ver" id="ver">v0.2.0</span></div>
     </div>
   </div>
-  <div class="conn" id="conn">جارٍ الاتصال</div>
+  <div class="topright">
+    <div class="lang" role="group" id="langSwitch" data-i18n-aria="langLabel" aria-label="اللغة">
+      <button type="button" id="langAr" data-lang="ar" lang="ar">العربية</button>
+      <button type="button" id="langEn" data-lang="en" lang="en">English</button>
+    </div>
+    <div class="conn" id="conn">جارٍ الاتصال</div>
+  </div>
 </header>
 
 <main>
-  <div id="offBanner" class="banner off hidden">الحماية متوقفة — الكونسول غير مراقب الآن</div>
+  <div id="offBanner" class="banner off hidden" data-i18n="bannerOff">الحماية متوقفة — الكونسول غير مراقب الآن</div>
 
-  <section aria-label="مفتاح الحماية">
+  <section aria-label="مفتاح الحماية" data-i18n-aria="switchAria">
     <button id="power" class="power" type="button" role="switch" aria-checked="false">
       <span class="knob" aria-hidden="true"></span>
       <span class="ptxt">
-        <b id="powerMain">جارٍ التحميل…</b>
-        <small id="powerSub">Loading protection status…</small>
+        <b id="powerMain" data-i18n="loading">جارٍ التحميل…</b>
+        <small id="powerSub" data-i18n="loadingStatus">Loading protection status…</small>
       </span>
     </button>
     <div class="powerMeta">
-      <span>آخر تغيير: <b id="powerChanged">—</b></span>
+      <span><span data-i18n="lastChange">آخر تغيير:</span> <b id="powerChanged">—</b></span>
       <span id="autoscanHint"></span>
     </div>
   </section>
 
-  <section class="actions" aria-label="الإجراءات">
-    <button id="scanBtn" class="btn primary" type="button"><span id="scanLabel">افحص الآن</span><small>Scan now</small></button>
-    <button id="baseBtn" class="btn ghost" type="button" disabled><span>تعيين كلقطة أساس</span><small>Set baseline</small></button>
+  <section class="actions" aria-label="الإجراءات" data-i18n-aria="actionsAria">
+    <button id="scanBtn" class="btn primary" type="button"><span id="scanLabel" data-i18n="scan">افحص الآن</span></button>
+    <button id="baseBtn" class="btn ghost" type="button" disabled><span data-i18n="setBaseline">تعيين كلقطة أساس</span></button>
   </section>
 
   <section id="progressCard" class="card progress hidden" aria-live="polite">
-    <h2><span class="spin" aria-hidden="true"></span> جاري الفحص… <small>Scanning</small></h2>
+    <h2><span class="spin" aria-hidden="true"></span> <span data-i18n="progressTitle">جاري الفحص…</span></h2>
     <div class="pbar" aria-hidden="true"><i></i></div>
     <div class="pmeta">
-      <div class="prow"><span>الملفات</span><b id="progressFiles">0</b></div>
-      <div class="prow"><span>تم هشها</span><b id="progressBytes">0 B</b></div>
-      <div class="prow"><span>الزمن</span><b id="progressElapsed">0.00 ث</b></div>
+      <div class="prow"><span data-i18n="files">الملفات</span><b id="progressFiles">0</b></div>
+      <div class="prow"><span data-i18n="hashed">تم هشها</span><b id="progressBytes">0 B</b></div>
+      <div class="prow"><span data-i18n="elapsed">الزمن</span><b id="progressElapsed">0.00 ث</b></div>
     </div>
     <div class="ppath" id="progressPath" dir="ltr"></div>
   </section>
 
-  <section class="grid" aria-label="معلومات اللقطة والفحص">
+  <section class="grid" aria-label="معلومات اللقطة والفحص" data-i18n-aria="infoAria">
     <div class="card">
-      <div class="k">لقطة الأساس <small>Baseline</small></div>
+      <div class="k" data-i18n="baselineK">لقطة الأساس</div>
       <div class="v" id="baseInfo">—</div>
       <div class="s" id="baseSub"></div>
     </div>
     <div class="card">
-      <div class="k">آخر فحص <small>Last scan</small></div>
+      <div class="k" data-i18n="lastScanK">آخر فحص</div>
       <div class="v" id="scanInfo">—</div>
       <div class="s" id="scanSub"></div>
     </div>
   </section>
 
-  <section class="counts" aria-label="ملخص التقرير">
-    <div class="count added"><div class="num" id="cAdded">0</div><div class="lbl">جديد <small>Added</small></div></div>
-    <div class="count changed"><div class="num" id="cChanged">0</div><div class="lbl">معدّل <small>Changed</small></div></div>
-    <div class="count removed"><div class="num" id="cRemoved">0</div><div class="lbl">محذوف <small>Removed</small></div></div>
-    <div class="count susp zero" id="cardSusp"><div class="num" id="cSusp">0</div><div class="lbl">مشبوه <small>Suspicious</small></div></div>
+  <section class="counts" aria-label="ملخص التقرير" data-i18n-aria="countsAria">
+    <div class="count added"><div class="num" id="cAdded">0</div><div class="lbl" data-i18n="added">جديد</div></div>
+    <div class="count changed"><div class="num" id="cChanged">0</div><div class="lbl" data-i18n="changed">معدّل</div></div>
+    <div class="count removed"><div class="num" id="cRemoved">0</div><div class="lbl" data-i18n="removed">محذوف</div></div>
+    <div class="count susp zero" id="cardSusp"><div class="num" id="cSusp">0</div><div class="lbl" data-i18n="suspicious">مشبوه</div></div>
   </section>
 
-  <section id="hint" class="hint hidden"><b>تلميح</b><span id="hintText"></span></section>
+  <section id="hint" class="hint hidden"><b data-i18n="hintTitle">تلميح</b><span id="hintText"></span></section>
   <section id="note" class="note hidden"><span id="noteText"></span></section>
 
-  <section class="card" aria-label="الملفات المشبوهة">
-    <h2>ملفات مشبوهة <small>Suspicious</small> <span class="pill danger" id="suspCount">0</span></h2>
+  <section class="card" aria-label="الملفات المشبوهة" data-i18n-aria="suspiciousAria">
+    <h2><span data-i18n="suspiciousHeading">ملفات مشبوهة</span> <span class="pill danger" id="suspCount">0</span></h2>
     <div id="suspList" class="list"></div>
   </section>
 
-  <section aria-label="قوائم التغييرات">
+  <section id="autoloadSection" aria-label="تدقيق الأوتولود" data-i18n-aria="autoloadAria">
+    <details class="details" id="detAutoload">
+      <summary><span data-i18n="autoloadTitle">الأوتولود</span> <span class="pill" id="nAutoload">0</span></summary>
+      <div class="body">
+        <div class="al-summary" id="alSummary"></div>
+        <div class="list" id="alList"></div>
+      </div>
+    </details>
+  </section>
+
+  <section aria-label="قوائم التغييرات" data-i18n-aria="listsAria">
     <details class="details" id="detAdded">
-      <summary>جديد <small>Added</small> <span class="pill" id="nAdded">0</span></summary>
+      <summary><span data-i18n="added">جديد</span> <span class="pill" id="nAdded">0</span></summary>
       <div class="body"><div class="list" id="listAdded"></div></div>
     </details>
     <details class="details" id="detChanged">
-      <summary>معدّل <small>Changed</small> <span class="pill" id="nChanged">0</span></summary>
+      <summary><span data-i18n="changed">معدّل</span> <span class="pill" id="nChanged">0</span></summary>
       <div class="body"><div class="list" id="listChanged"></div></div>
     </details>
     <details class="details" id="detRemoved">
-      <summary>محذوف <small>Removed</small> <span class="pill" id="nRemoved">0</span></summary>
+      <summary><span data-i18n="removed">محذوف</span> <span class="pill" id="nRemoved">0</span></summary>
       <div class="body"><div class="list" id="listRemoved"></div></div>
     </details>
   </section>
 
+  <section class="card trust" id="trustCard" aria-label="قواعد الثقة" data-i18n-aria="trustAria">
+    <h2 data-i18n="trustTitle">قواعد الثقة</h2>
+    <div class="trustRow">
+      <div class="trustStat good"><span class="k" data-i18n="trustGood">موثوق</span><b id="rulesGood">—</b></div>
+      <div class="trustStat bad zero" id="rulesBadBox"><span class="k" data-i18n="trustBad">خبيث معروف</span><b id="rulesBad">—</b></div>
+      <button id="rulesReload" class="btn-sm" type="button" data-i18n="trustReload">إعادة تحميل</button>
+    </div>
+    <div class="s" id="rulesUpdated"></div>
+  </section>
+
   <footer>
-    <div>PS5 Guard <span id="footVer">v0.1.0</span> — قراءة فقط، لا يكتب خارج مجلد البيانات.</div>
-    <div class="roots"><span>المسارات المفحوصة: </span><span id="rootsInfo" dir="ltr">—</span></div>
+    <div>PS5 Guard <span id="footVer">v0.2.0</span> — <span data-i18n="footerNote">قراءة فقط، لا يكتب خارج مجلد البيانات.</span></div>
+    <div class="roots"><span data-i18n="footerRoots">المسارات المفحوصة: </span><span id="rootsInfo" dir="ltr">—</span></div>
   </footer>
 </main>
 
@@ -336,28 +445,303 @@ footer .roots span[dir="ltr"]{font-family:ui-monospace,SFMono-Regular,Menlo,Cons
   "use strict";
 
   var $ = function (id) { return document.getElementById(id); };
-  var S = { status: null, report: null, timer: null, busy: false };
+  var S = {
+    status: null, report: null, timer: null, busy: false, connected: null,
+    autoload: null, autoloadAvailable: true, autoloadSeen: null,
+    rules: null, rulesAvailable: true
+  };
 
-  var CHANGE = { added: "جديد", changed: "معدّل", removed: "محذوف" };
-  var FLAG_TXT = {
-    "elf": "ملف ELF",
-    "script": "سكربت",
-    "autoload-path": "مسار أوتولود",
-    "known-bad": "معروف كخبيث",
-    "known-good": "معروف كسليم"
+  /* ---------- i18n ---------- */
+
+  var I18N = {
+    ar: {
+      pageTitle: "PS5 Guard — حارس PS5",
+      tagline: "حارس الكونسول — كشف الدخلاء والتلاعب",
+      langLabel: "اللغة",
+      connecting: "جارٍ الاتصال",
+      connOn: "متصل",
+      connOff: "غير متصل",
+      bannerOff: "الحماية متوقفة — الكونسول غير مراقب الآن",
+      switchAria: "مفتاح الحماية",
+      powerOn: "ON — الحماية شغّالة",
+      powerOnSub: "Protection is ON — console is monitored",
+      powerOff: "OFF — الحماية متوقفة",
+      powerOffSub: "Protection is OFF — console is not monitored",
+      loading: "جارٍ التحميل…",
+      loadingStatus: "Loading protection status…",
+      lastChange: "آخر تغيير:",
+      autoscanOn: "الفحص التلقائي عند الإقلاع: بعد {s} ث عند تفعيل الحماية ووجود لقطة أساس.",
+      autoscanOff: "الفحص التلقائي عند الإقلاع: معطّل.",
+      actionsAria: "الإجراءات",
+      scan: "افحص الآن",
+      scanningBtn: "جاري الفحص…",
+      setBaseline: "تعيين كلقطة أساس",
+      scanFirstTip: "يجب إجراء فحص أولًا",
+      progressTitle: "جاري الفحص…",
+      files: "الملفات",
+      hashed: "تم هشها",
+      elapsed: "الزمن",
+      secFmt: "{s} ث",
+      infoAria: "معلومات اللقطة والفحص",
+      baselineK: "لقطة الأساس",
+      lastScanK: "آخر فحص",
+      baselineSubFiles: "{n} ملف محفوظ في اللقطة",
+      noBaseline: "لا توجد لقطة أساس",
+      noBaselineSub: "شغّل فحصًا ثم اضغط «تعيين كلقطة أساس».",
+      scanFailed: "فشل الفحص",
+      unknownError: "خطأ غير معروف",
+      notYet: "لم يتم بعد",
+      notYetSub: "استخدم زر «افحص الآن» لبدء أول فحص.",
+      filesCount: "{n} ملف",
+      bytesHashedFmt: "{b} تم هشها",
+      filesPerSec: "{n} ملف/ث",
+      countsAria: "ملخص التقرير",
+      added: "جديد",
+      changed: "معدّل",
+      removed: "محذوف",
+      suspicious: "مشبوه",
+      hintTitle: "تلميح",
+      hintScanningNoBase: "جاري الفحص… بعد انتهائه اضغط «تعيين كلقطة أساس» لحفظ الحالة الحالية.",
+      hintCanBaseline: "تم الفحص. اضغط «تعيين كلقطة أساس» لحفظ الحالة الحالية، ثم أي ملف جديد أو معدّل سيظهر في التقرير.",
+      hintNoBaseline: "لا توجد لقطة أساس بعد. اضغط «افحص الآن» لمسح المجلدات، ثم «تعيين كلقطة أساس» لحفظ الحالة.",
+      hintHasBaselineScanning: "جاري الفحص…",
+      hintHasBaseline: "لقطة الأساس جاهزة. اضغط «افحص الآن» للتحقق من التغييرات.",
+      noteNoBaseline: "لا توجد لقطة أساس — التقرير الحالي يعرض كل الملفات كـ«جديد». عيّن لقطة أساس من نتيجة هذا الفحص ثم أعد الفحص للمقارنة.",
+      noteChanged: "لقطة الأساس تغيّرت بعد هذا الفحص — اضغط «افحص الآن» لتحديث المقارنة.",
+      suspiciousAria: "الملفات المشبوهة",
+      suspiciousHeading: "ملفات مشبوهة",
+      noScanData: "لا توجد بيانات فحص بعد — اضغط «افحص الآن».",
+      noScanDataShort: "لا توجد بيانات فحص بعد.",
+      emptySusp: "لا توجد ملفات مشبوهة حتى الآن.",
+      listTruncated: "القائمة مختصرة في التقرير — راجع الأعداد في الأعلى.",
+      listTruncatedShort: "القائمة مختصرة في التقرير.",
+      moreFmt: "وأكثر — {n} عنصرًا إضافيًا (يُعرض أول 100)",
+      noAdded: "لا توجد ملفات جديدة.",
+      noChanged: "لا توجد ملفات معدّلة.",
+      noRemoved: "لا توجد ملفات محذوفة.",
+      listsAria: "قوائم التغييرات",
+      bigNoHash: "ملف كبير — بدون هاش",
+      prevSize: "الحجم السابق {s}",
+      hashChanged: "الهاش تغيّر",
+      flag_elf: "ملف ELF",
+      flag_script: "سكربت",
+      flag_autoload: "مسار أوتلود",
+      flag_known_bad: "خبيث معروف",
+      flag_known_good: "موثوق",
+      flag_unknown: "غير موثوق",
+      autoloadAria: "تدقيق الأوتولود",
+      autoloadTitle: "الأوتولود",
+      alEntries: "العناصر",
+      alPresent: "موجود",
+      alMissing: "مفقود",
+      alFiles: "الملفات",
+      alUnknown: "ELF غير موثوقة",
+      alPresentChip: "موجود",
+      alMissingChip: "مفقود",
+      alFileCount1: "{n} ملف",
+      alFilesCount: "{n} ملف",
+      alUnknownCount: "{n} غير موثوقة",
+      alEmpty: "لا توجد عناصر أوتلود.",
+      alNoFiles: "لا توجد ملفات",
+      noHash: "بدون هاش (كبير)",
+      trustAria: "قواعد الثقة",
+      trustTitle: "قواعد الثقة",
+      trustGood: "موثوق",
+      trustBad: "خبيث معروف",
+      trustUpdated: "آخر تحديث:",
+      trustReload: "إعادة تحميل",
+      trustReloaded: "تم تحميل القواعد: {g} موثوق · {b} خبيث",
+      trustFailed: "تعذّر تحميل القواعد",
+      footerNote: "قراءة فقط، لا يكتب خارج مجلد البيانات.",
+      footerRoots: "المسارات المفحوصة:",
+      toastLoading: "جارٍ التحميل…",
+      toastScanStarted: "بدأ الفحص…",
+      toastScanFail: "تعذّر بدء الفحص",
+      toastScanFirst: "افحص أولًا ثم عيّن لقطة الأساس",
+      toastBaselineSet: "تم تعيين لقطة الأساس ({n} ملف)",
+      toastBaselineFail: "تعذّر تعيين لقطة الأساس",
+      toastEnabled: "تم تفعيل الحماية — الحماية شغّالة",
+      toastDisabled: "تم إيقاف الحماية — الحماية متوقفة",
+      toastToggleFail: "تعذّر تغيير الحالة",
+      prefixFail: "فشل",
+      badResponse: "استجابة غير صالحة (HTTP {s})",
+      errScanInProgress: "الفحص قيد التشغيل بالفعل",
+      errScanFirst: "يجب إجراء فحص أولًا",
+      errNoRoots: "لا توجد مسارات مفحوصة في الإعدادات",
+      errNoReport: "لا يوجد تقرير بعد",
+      errNoBaseline: "لا توجد لقطة أساس بعد"
+    },
+    en: {
+      pageTitle: "PS5 Guard",
+      tagline: "Console guard — intruder & tamper detection",
+      langLabel: "Language",
+      connecting: "Connecting",
+      connOn: "Connected",
+      connOff: "Disconnected",
+      bannerOff: "Protection is OFF — console is not monitored",
+      switchAria: "Protection switch",
+      powerOn: "ON — protection is active",
+      powerOnSub: "Console is monitored",
+      powerOff: "OFF — protection is off",
+      powerOffSub: "Console is not monitored",
+      loading: "Loading…",
+      loadingStatus: "Loading protection status…",
+      lastChange: "Last change:",
+      autoscanOn: "Startup auto-scan: runs {s}s after boot when protection is ON and a baseline exists.",
+      autoscanOff: "Startup auto-scan: off.",
+      actionsAria: "Actions",
+      scan: "Scan now",
+      scanningBtn: "Scanning…",
+      setBaseline: "Set baseline",
+      scanFirstTip: "Scan first",
+      progressTitle: "Scanning…",
+      files: "Files",
+      hashed: "Hashed",
+      elapsed: "Elapsed",
+      secFmt: "{s} s",
+      infoAria: "Baseline and scan info",
+      baselineK: "Baseline",
+      lastScanK: "Last scan",
+      baselineSubFiles: "{n} files saved in the baseline",
+      noBaseline: "No baseline yet",
+      noBaselineSub: "Run a scan, then press “Set baseline”.",
+      scanFailed: "Scan failed",
+      unknownError: "Unknown error",
+      notYet: "Not yet",
+      notYetSub: "Use “Scan now” to start the first scan.",
+      filesCount: "{n} files",
+      bytesHashedFmt: "{b} hashed",
+      filesPerSec: "{n} files/s",
+      countsAria: "Report summary",
+      added: "Added",
+      changed: "Changed",
+      removed: "Removed",
+      suspicious: "Suspicious",
+      hintTitle: "Hint",
+      hintScanningNoBase: "Scanning… when it finishes, press “Set baseline” to save the current state.",
+      hintCanBaseline: "Scan finished. Press “Set baseline” to save the current state; any new or changed file will then show up in the report.",
+      hintNoBaseline: "No baseline yet. Press “Scan now” to scan the folders, then “Set baseline” to save the state.",
+      hintHasBaselineScanning: "Scanning…",
+      hintHasBaseline: "The baseline is ready. Press “Scan now” to check for changes.",
+      noteNoBaseline: "No baseline — this report lists every file as “Added”. Set the baseline from this scan, then scan again to compare.",
+      noteChanged: "The baseline changed after this scan — press “Scan now” to refresh the comparison.",
+      suspiciousAria: "Suspicious files",
+      suspiciousHeading: "Suspicious files",
+      noScanData: "No scan data yet — press “Scan now”.",
+      noScanDataShort: "No scan data yet.",
+      emptySusp: "No suspicious files so far.",
+      listTruncated: "List truncated in the report — see the counts above.",
+      listTruncatedShort: "List truncated in the report.",
+      moreFmt: "and more — {n} more items (showing first 100)",
+      noAdded: "No added files.",
+      noChanged: "No changed files.",
+      noRemoved: "No removed files.",
+      listsAria: "Change lists",
+      bigNoHash: "Large file — not hashed",
+      prevSize: "Previous size {s}",
+      hashChanged: "Hash changed",
+      flag_elf: "ELF file",
+      flag_script: "script",
+      flag_autoload: "autoload path",
+      flag_known_bad: "known bad",
+      flag_known_good: "known good",
+      flag_unknown: "unverified",
+      autoloadAria: "Autoload audit",
+      autoloadTitle: "Autoload",
+      alEntries: "Entries",
+      alPresent: "Present",
+      alMissing: "Missing",
+      alFiles: "Files",
+      alUnknown: "Unverified ELFs",
+      alPresentChip: "present",
+      alMissingChip: "missing",
+      alFileCount1: "{n} file",
+      alFilesCount: "{n} files",
+      alUnknownCount: "{n} unverified",
+      alEmpty: "No autoload entries.",
+      alNoFiles: "No files",
+      noHash: "no hash (large)",
+      trustAria: "Trust lists",
+      trustTitle: "Trust lists",
+      trustGood: "Known good",
+      trustBad: "Known bad",
+      trustUpdated: "Updated:",
+      trustReload: "Reload",
+      trustReloaded: "Rules reloaded: {g} known good · {b} known bad",
+      trustFailed: "Could not reload the rules",
+      footerNote: "Read-only; never writes outside its data directory.",
+      footerRoots: "Scanned roots:",
+      toastLoading: "Loading…",
+      toastScanStarted: "Scan started…",
+      toastScanFail: "Could not start the scan",
+      toastScanFirst: "Scan first, then set the baseline",
+      toastBaselineSet: "Baseline saved ({n} files)",
+      toastBaselineFail: "Could not set the baseline",
+      toastEnabled: "Protection enabled — protection is ON",
+      toastDisabled: "Protection disabled — protection is OFF",
+      toastToggleFail: "Could not change the state",
+      prefixFail: "Failed",
+      badResponse: "Invalid response (HTTP {s})",
+      errScanInProgress: "A scan is already running",
+      errScanFirst: "Run a scan first",
+      errNoRoots: "No scan roots configured",
+      errNoReport: "No report yet",
+      errNoBaseline: "No baseline yet"
+    }
+  };
+
+  var LANG_KEY = "guard_lang";
+
+  function pickLang() {
+    var q = "";
+    try { q = new URLSearchParams(location.search).get("lang") || ""; } catch (e) { q = ""; }
+    if (q === "ar" || q === "en") return q;
+    try {
+      var saved = localStorage.getItem(LANG_KEY);
+      if (saved === "ar" || saved === "en") return saved;
+    } catch (e) {}
+    var nav = (navigator.languages && navigator.languages[0]) || navigator.language || "en";
+    return /^ar(\b|-|_)/i.test(nav) ? "ar" : "en";
+  }
+
+  var LANG = pickLang();
+
+  function t(key, vars) {
+    var s = (I18N[LANG] && I18N[LANG][key]);
+    if (s === undefined) s = key;
+    if (vars) {
+      Object.keys(vars).forEach(function (k) {
+        s = s.split("{" + k + "}").join(String(vars[k]));
+      });
+    }
+    return s;
+  }
+
+  var FLAG_KEY = {
+    "elf": "flag_elf",
+    "script": "flag_script",
+    "autoload-path": "flag_autoload",
+    "known-bad": "flag_known_bad",
+    "known-good": "flag_known_good"
   };
   var FLAG_CLS = {
     "elf": "amber", "script": "amber", "autoload-path": "red",
     "known-bad": "red", "known-good": "green"
   };
   var SUSP_FLAGS = { "elf": 1, "script": 1, "autoload-path": 1, "known-bad": 1 };
-  var ERR_AR = {
-    "scan in progress": "الفحص قيد التشغيل بالفعل",
-    "scan first": "يجب إجراء فحص أولًا",
-    "no roots configured": "لا توجد مسارات مفحوصة في الإعدادات",
-    "no report yet": "لا يوجد تقرير بعد",
-    "no baseline available": "لا توجد لقطة أساس بعد"
+  var ERR_KEYS = {
+    "scan in progress": "errScanInProgress",
+    "scan first": "errScanFirst",
+    "no roots configured": "errNoRoots",
+    "no report yet": "errNoReport",
+    "no baseline available": "errNoBaseline"
   };
+  var SOURCE_TXT = { "pldmgr": "pldmgr", "onionhen": "OnionHEN", "etahen": "etaHEN" };
+
+  function flagText(f) {
+    var k = FLAG_KEY[f];
+    return k ? t(k) : f;
+  }
 
   /* ---------- formatting ---------- */
 
@@ -387,7 +771,7 @@ footer .roots span[dir="ltr"]{font-family:ui-monospace,SFMono-Regular,Menlo,Cons
 
   function fmtSec(ms) {
     var s = Number(ms || 0) / 1000;
-    return (s >= 10 ? s.toFixed(1) : s.toFixed(2)) + " ث";
+    return t("secFmt", { s: s >= 10 ? s.toFixed(1) : s.toFixed(2) });
   }
 
   function fmtRate(files, ms) {
@@ -396,7 +780,7 @@ footer .roots span[dir="ltr"]{font-family:ui-monospace,SFMono-Regular,Menlo,Cons
     if (r >= 100) r = Math.round(r);
     else if (r >= 10) r = Math.round(r * 10) / 10;
     else r = Math.round(r * 100) / 100;
-    return r + " ملف/ث";
+    return t("filesPerSec", { n: r });
   }
 
   /* ---------- tiny DOM helpers ---------- */
@@ -415,7 +799,7 @@ footer .roots span[dir="ltr"]{font-family:ui-monospace,SFMono-Regular,Menlo,Cons
       return r.text().then(function (txt) {
         var j;
         try { j = txt ? JSON.parse(txt) : {}; }
-        catch (e) { j = { ok: false, error: "استجابة غير صالحة (HTTP " + r.status + ")" }; }
+        catch (e) { j = { ok: false, error: t("badResponse", { s: r.status }) }; }
         if (!r.ok || j.ok === false) {
           var err = new Error(j.error || ("HTTP " + r.status));
           err.status = r.status;
@@ -428,27 +812,28 @@ footer .roots span[dir="ltr"]{font-family:ui-monospace,SFMono-Regular,Menlo,Cons
 
   var toastTimer = null;
   function toast(msg, isErr) {
-    var t = $("toast");
-    t.textContent = msg;
-    t.classList.toggle("err", !!isErr);
-    t.classList.add("on");
+    var node = $("toast");
+    node.textContent = msg;
+    node.classList.toggle("err", !!isErr);
+    node.classList.add("on");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () { t.classList.remove("on"); }, 3800);
+    toastTimer = setTimeout(function () { node.classList.remove("on"); }, 3800);
   }
 
   function errText(e) {
     var m = e && e.message ? e.message : String(e);
-    return ERR_AR[m] || m;
+    return ERR_KEYS[m] ? t(ERR_KEYS[m]) : m;
   }
 
-  function fail(e, prefix) {
-    toast((prefix || "فشل") + ": " + errText(e), true);
+  function fail(e, key) {
+    toast(t(key) + ": " + errText(e), true);
   }
 
   function setConn(ok) {
+    S.connected = ok;
     var c = $("conn");
-    c.textContent = ok ? "متصل" : "غير متصل";
-    c.classList.toggle("bad", !ok);
+    c.textContent = ok === null ? t("connecting") : (ok ? t("connOn") : t("connOff"));
+    c.classList.toggle("bad", ok === false);
   }
 
   /* ---------- rendering: status ---------- */
@@ -457,64 +842,63 @@ footer .roots span[dir="ltr"]{font-family:ui-monospace,SFMono-Regular,Menlo,Cons
     var st = S.status;
     if (!st) return;
 
-    $("ver").textContent = "v" + (st.version || "0.1.0");
-    $("footVer").textContent = "v" + (st.version || "0.1.0");
+    $("ver").textContent = "v" + (st.version || "0.2.0");
+    $("footVer").textContent = "v" + (st.version || "0.2.0");
 
     var on = !!st.enabled;
     var p = $("power");
     p.classList.toggle("on", on);
     p.classList.toggle("off", !on);
     p.setAttribute("aria-checked", on ? "true" : "false");
-    $("powerMain").textContent = on ? "ON — الحماية شغّالة" : "OFF — الحماية متوقفة";
-    $("powerSub").textContent = on
-      ? "Protection is ON — console is monitored"
-      : "Protection is OFF — console is not monitored";
+    $("powerMain").textContent = on ? t("powerOn") : t("powerOff");
+    $("powerSub").textContent = on ? t("powerOnSub") : t("powerOffSub");
     $("offBanner").classList.toggle("hidden", on);
     $("powerChanged").textContent = st.enabled_time ? fmtDate(st.enabled_time) : "—";
 
     var scanning = !!st.scanning;
     $("scanBtn").disabled = scanning;
-    $("scanLabel").textContent = scanning ? "جاري الفحص…" : "افحص الآن";
+    $("scanLabel").textContent = scanning ? t("scanningBtn") : t("scan");
     $("baseBtn").disabled = !st.can_baseline;
-    $("baseBtn").title = st.can_baseline ? "" : "يجب إجراء فحص أولًا";
+    $("baseBtn").title = st.can_baseline ? "" : t("scanFirstTip");
 
     var auto = st.autoscan || {};
     $("autoscanHint").textContent = auto.enabled
-      ? "الفحص التلقائي عند الإقلاع: بعد " + Math.round((auto.delay_ms || 3000) / 1000) + " ث عند تفعيل الحماية ووجود لقطة أساس."
-      : "الفحص التلقائي عند الإقلاع: معطّل.";
+      ? t("autoscanOn", { s: Math.round((auto.delay_ms || 3000) / 1000) })
+      : t("autoscanOff");
 
     if (st.has_baseline) {
       $("baseInfo").textContent = st.baseline_epoch ? fmtDate(st.baseline_epoch)
                                                      : (st.baseline_time || "—");
-      $("baseSub").textContent = fmtNum(st.baseline_files) + " ملف محفوظ في اللقطة";
+      $("baseSub").textContent = t("baselineSubFiles", { n: fmtNum(st.baseline_files) });
     } else {
-      $("baseInfo").textContent = "لا توجد لقطة أساس";
-      $("baseSub").textContent = "شغّل فحصًا ثم اضغط «تعيين كلقطة أساس».";
+      $("baseInfo").textContent = t("noBaseline");
+      $("baseSub").textContent = t("noBaselineSub");
     }
 
     var ls = st.last_scan || {};
     var info = $("scanInfo"), sub = $("scanSub");
     info.classList.remove("err");
     if (scanning || ls.state === "running") {
-      info.textContent = "جاري الفحص…";
-      sub.textContent = fmtNum(ls.files_seen) + " ملف · " + fmtBytes(ls.bytes_hashed) + " · " + fmtSec(ls.elapsed_ms);
+      info.textContent = t("progressTitle");
+      sub.textContent = t("filesCount", { n: fmtNum(ls.files_seen) }) + " · " +
+                        fmtBytes(ls.bytes_hashed) + " · " + fmtSec(ls.elapsed_ms);
     } else if (ls.state === "done") {
       info.textContent = fmtDate(ls.time_epoch || 0);
       var parts = [
-        fmtNum(ls.files) + " ملف",
-        fmtBytes(ls.bytes) + " تم هشها",
+        t("filesCount", { n: fmtNum(ls.files) }),
+        t("bytesHashedFmt", { b: fmtBytes(ls.bytes) }),
         fmtSec(ls.elapsed_ms)
       ];
       var rate = fmtRate(ls.files, ls.elapsed_ms);
       if (rate) parts.push(rate);
       sub.textContent = parts.join(" · ");
     } else if (ls.state === "error") {
-      info.textContent = "فشل الفحص";
+      info.textContent = t("scanFailed");
       info.classList.add("err");
-      sub.textContent = ls.error || "خطأ غير معروف";
+      sub.textContent = ls.error || t("unknownError");
     } else {
-      info.textContent = "لم يتم بعد";
-      sub.textContent = "استخدم زر «افحص الآن» لبدء أول فحص.";
+      info.textContent = t("notYet");
+      sub.textContent = t("notYetSub");
     }
 
     $("progressCard").classList.toggle("hidden", !scanning);
@@ -548,9 +932,9 @@ footer .roots span[dir="ltr"]{font-family:ui-monospace,SFMono-Regular,Menlo,Cons
 
     var item = el("div", cls);
     var top = el("div", "itop");
-    top.appendChild(el("span", "badge " + (e.change || "added"), CHANGE[e.change] || e.change || ""));
+    top.appendChild(el("span", "badge " + (e.change || "added"), t(e.change || "added")));
     flags.forEach(function (f) {
-      top.appendChild(el("span", "flag " + (FLAG_CLS[f] || "blue"), FLAG_TXT[f] || f));
+      top.appendChild(el("span", "flag " + (FLAG_CLS[f] || "blue"), flagText(f)));
     });
     top.appendChild(el("span", "size", fmtBytes(e.size)));
     item.appendChild(top);
@@ -561,10 +945,10 @@ footer .roots span[dir="ltr"]{font-family:ui-monospace,SFMono-Regular,Menlo,Cons
 
     var meta = [];
     if (e.sha256) meta.push("SHA-256 " + e.sha256.slice(0, 16) + "…");
-    if (e.big) meta.push("ملف كبير — بدون هاش");
+    if (e.big) meta.push(t("bigNoHash"));
     if (e.prev) {
-      meta.push("الحجم السابق " + fmtBytes(e.prev.size));
-      if (e.prev.sha256 && e.sha256 && e.prev.sha256 !== e.sha256) meta.push("الهاش تغيّر");
+      meta.push(t("prevSize", { s: fmtBytes(e.prev.size) }));
+      if (e.prev.sha256 && e.sha256 && e.prev.sha256 !== e.sha256) meta.push(t("hashChanged"));
     }
     if (meta.length) {
       var m = el("div", "meta", meta.join("  ·  "));
@@ -578,20 +962,18 @@ footer .roots span[dir="ltr"]{font-family:ui-monospace,SFMono-Regular,Menlo,Cons
     var box = $("suspList"), r = S.report;
     box.textContent = "";
     if (!r) {
-      box.appendChild(el("div", "empty", "لا توجد بيانات فحص بعد — اضغط «افحص الآن»."));
+      box.appendChild(el("div", "empty", t("noScanData")));
       return;
     }
     var arr = r.suspicious || [];
     var total = Number(counts.suspicious || arr.length || 0);
     if (!arr.length) {
-      box.appendChild(el("div", "empty good", total > 0
-        ? "القائمة مختصرة في التقرير — راجع الأعداد في الأعلى."
-        : "لا توجد ملفات مشبوهة حتى الآن."));
+      box.appendChild(el("div", "empty good", total > 0 ? t("listTruncated") : t("emptySusp")));
       return;
     }
     arr.slice(0, 100).forEach(function (e) { box.appendChild(buildItem(e, true)); });
     if (total > 100) {
-      box.appendChild(el("div", "more", "وأكثر — " + fmtNum(total - 100) + " عنصرًا إضافيًا (يُعرض أول 100)"));
+      box.appendChild(el("div", "more", t("moreFmt", { n: fmtNum(total - 100) })));
     }
   }
 
@@ -599,21 +981,21 @@ footer .roots span[dir="ltr"]{font-family:ui-monospace,SFMono-Regular,Menlo,Cons
     var box = $(id);
     box.textContent = "";
     if (!S.report) {
-      box.appendChild(el("div", "empty", "لا توجد بيانات فحص بعد."));
+      box.appendChild(el("div", "empty", t("noScanDataShort")));
       return;
     }
     arr = arr || [];
     total = Number(total || arr.length || 0);
     if (!arr.length) {
-      var msg = kind === "added" ? "لا توجد ملفات جديدة."
-              : kind === "changed" ? "لا توجد ملفات معدّلة."
-              : "لا توجد ملفات محذوفة.";
-      box.appendChild(el("div", "empty", total > 0 ? "القائمة مختصرة في التقرير." : msg));
+      var msg = kind === "added" ? t("noAdded")
+              : kind === "changed" ? t("noChanged")
+              : t("noRemoved");
+      box.appendChild(el("div", "empty", total > 0 ? t("listTruncatedShort") : msg));
       return;
     }
     arr.slice(0, 100).forEach(function (e) { box.appendChild(buildItem(e, false)); });
     if (total > 100) {
-      box.appendChild(el("div", "more", "وأكثر — " + fmtNum(total - 100) + " عنصرًا إضافيًا (يُعرض أول 100)"));
+      box.appendChild(el("div", "more", t("moreFmt", { n: fmtNum(total - 100) })));
     }
   }
 
@@ -650,15 +1032,15 @@ footer .roots span[dir="ltr"]{font-family:ui-monospace,SFMono-Regular,Menlo,Cons
     if (!st.has_baseline) {
       hint.classList.remove("hidden");
       if (st.scanning) {
-        text.textContent = "جاري الفحص… بعد انتهائه اضغط «تعيين كلقطة أساس» لحفظ الحالة الحالية.";
+        text.textContent = t("hintScanningNoBase");
       } else if (st.can_baseline) {
-        text.textContent = "تم الفحص. اضغط «تعيين كلقطة أساس» لحفظ الحالة الحالية، ثم أي ملف جديد أو معدّل سيظهر في التقرير.";
+        text.textContent = t("hintCanBaseline");
       } else {
-        text.textContent = "لا توجد لقطة أساس بعد. اضغط «افحص الآن» لمسح المجلدات، ثم «تعيين كلقطة أساس» لحفظ الحالة.";
+        text.textContent = t("hintNoBaseline");
       }
     } else if (!r) {
       hint.classList.remove("hidden");
-      text.textContent = st.scanning ? "جاري الفحص…" : "لقطة الأساس جاهزة. اضغط «افحص الآن» للتحقق من التغييرات.";
+      text.textContent = st.scanning ? t("hintHasBaselineScanning") : t("hintHasBaseline");
     } else {
       hint.classList.add("hidden");
     }
@@ -670,13 +1052,244 @@ footer .roots span[dir="ltr"]{font-family:ui-monospace,SFMono-Regular,Menlo,Cons
 
     if (!st.has_baseline && r.note) {
       note.classList.remove("hidden");
-      text.textContent = "لا توجد لقطة أساس — التقرير الحالي يعرض كل الملفات كـ«جديد». عيّن لقطة أساس من نتيجة هذا الفحص ثم أعد الفحص للمقارنة.";
+      text.textContent = t("noteNoBaseline");
     } else if (!st.scanning && st.has_baseline && Number(r.baseline_epoch || 0) !== Number(st.baseline_epoch || 0)) {
       note.classList.remove("hidden");
-      text.textContent = "لقطة الأساس تغيّرت بعد هذا الفحص — اضغط «افحص الآن» لتحديث المقارنة.";
+      text.textContent = t("noteChanged");
     } else {
       note.classList.add("hidden");
     }
+  }
+
+  /* ---------- rendering: autoload audit ---------- */
+
+  function hasFlag(f, name) {
+    return (f.flags || []).indexOf(name) >= 0;
+  }
+
+  function unknownElfs(files) {
+    return (files || []).filter(function (f) {
+      return f.elf && !hasFlag(f, "known-good") && !hasFlag(f, "known-bad");
+    }).length;
+  }
+
+  function addAlStat(box, label, value) {
+    var w = el("span", "al-stat");
+    w.appendChild(el("span", "al-k", label));
+    w.appendChild(el("b", null, value));
+    box.appendChild(w);
+    return w;
+  }
+
+  function buildAlFile(f) {
+    var w = el("div", "al-file");
+    var top = el("div", "al-frow");
+    var nm = el("span", "al-name", f.name || "");
+    nm.setAttribute("dir", "ltr");
+    top.appendChild(nm);
+    top.appendChild(el("span", "size", fmtBytes(f.size)));
+    w.appendChild(top);
+
+    var meta = el("div", "al-fmeta");
+    if (f.elf) meta.appendChild(el("span", "flag blue", t("flag_elf")));
+    var hasGood = hasFlag(f, "known-good"), hasBad = hasFlag(f, "known-bad");
+    (f.flags || []).forEach(function (fl) {
+      if (fl === "elf") return;
+      meta.appendChild(el("span", "flag " + (FLAG_CLS[fl] || "blue"), flagText(fl)));
+    });
+    if (f.elf && !hasGood && !hasBad) {
+      meta.appendChild(el("span", "flag amber", t("flag_unknown")));
+    }
+    if (f.sha256) {
+      var hs = el("span", "al-hash", "SHA-256 " + f.sha256.slice(0, 16) + "…");
+      hs.setAttribute("dir", "ltr");
+      meta.appendChild(hs);
+    } else {
+      meta.appendChild(el("span", "al-hash", t("noHash")));
+    }
+    w.appendChild(meta);
+    return w;
+  }
+
+  function buildAlEntry(en) {
+    var files = en.files || [];
+    var unknown = unknownElfs(files);
+    var bad = files.some(function (f) { return hasFlag(f, "known-bad"); });
+    var elfs = files.filter(function (f) { return f.elf; }).length;
+    var good = files.filter(function (f) { return f.elf && hasFlag(f, "known-good"); }).length;
+    var missing = en.status === "missing";
+
+    var cls = "al-entry";
+    if (missing || unknown > 0 || bad) cls += " red";
+    else if (elfs > 0 && good === elfs) cls += " good";
+
+    var d = el("details", cls);
+    var sum = el("summary");
+    var srow = el("span", "al-srow");
+    srow.appendChild(el("span", "pill src", SOURCE_TXT[en.source] || en.source || ""));
+    var id = el("span", "al-id", en.id || "");
+    id.setAttribute("dir", "ltr");
+    srow.appendChild(id);
+    srow.appendChild(el("span", "pill " + (missing ? "bad" : "ok"),
+                        missing ? t("alMissingChip") : t("alPresentChip")));
+    srow.appendChild(el("span", "al-count",
+      files.length === 1 ? t("alFileCount1", { n: fmtNum(files.length) })
+                         : t("alFilesCount", { n: fmtNum(files.length) })));
+    if (unknown > 0) {
+      srow.appendChild(el("span", "pill bad", t("alUnknownCount", { n: fmtNum(unknown) })));
+    }
+    sum.appendChild(srow);
+    var inlinePath = el("span", "al-path-inline", en.path || "");
+    inlinePath.setAttribute("dir", "ltr");
+    sum.appendChild(inlinePath);
+    d.appendChild(sum);
+
+    var body = el("div", "al-body");
+    var p = el("div", "al-path", en.path || "");
+    p.setAttribute("dir", "ltr");
+    body.appendChild(p);
+    if (!files.length) {
+      body.appendChild(el("div", "empty", t("alNoFiles")));
+    } else {
+      files.forEach(function (f) { body.appendChild(buildAlFile(f)); });
+    }
+    d.appendChild(body);
+    return d;
+  }
+
+  function renderAutoload() {
+    var a = S.autoload;
+    var sum = $("alSummary"), list = $("alList");
+    sum.textContent = "";
+    list.textContent = "";
+    if (!a) {
+      $("nAutoload").textContent = "0";
+      list.appendChild(el("div", "empty", t("alEmpty")));
+      return;
+    }
+    var s = a.summary || {};
+    $("nAutoload").textContent = fmtNum(s.entries);
+    addAlStat(sum, t("alEntries"), fmtNum(s.entries));
+    addAlStat(sum, t("alPresent"), fmtNum(s.present));
+    addAlStat(sum, t("alMissing"), fmtNum(s.missing));
+    addAlStat(sum, t("alFiles"), fmtNum(s.files));
+    var unkBox = addAlStat(sum, t("alUnknown"), fmtNum(s.unknown_elfs));
+    if (Number(s.unknown_elfs || 0) > 0) unkBox.classList.add("bad");
+
+    var entries = a.entries || [];
+    if (!entries.length) {
+      list.appendChild(el("div", "empty", t("alEmpty")));
+      return;
+    }
+    entries.forEach(function (en) { list.appendChild(buildAlEntry(en)); });
+  }
+
+  /* ---------- rendering: trust lists ---------- */
+
+  function renderRules() {
+    var r = S.rules;
+    if (!r) {
+      $("rulesGood").textContent = "—";
+      $("rulesBad").textContent = "—";
+      $("rulesUpdated").textContent = "";
+      $("rulesBadBox").classList.add("zero");
+      return;
+    }
+    $("rulesGood").textContent = fmtNum(r.known_good);
+    $("rulesBad").textContent = fmtNum(r.known_bad);
+    $("rulesBadBox").classList.toggle("zero", !(Number(r.known_bad) > 0));
+    var upd = r.updated_epoch ? fmtDate(r.updated_epoch) : (r.updated || "");
+    var box = $("rulesUpdated");
+    box.textContent = "";
+    if (upd) {
+      box.appendChild(document.createTextNode(t("trustUpdated") + " "));
+      var d = el("bdi", null, upd);
+      d.setAttribute("dir", "ltr");
+      box.appendChild(d);
+    }
+  }
+
+  /* ---------- static text + language switch ---------- */
+
+  function applyStatic() {
+    document.documentElement.lang = LANG;
+    document.documentElement.dir = LANG === "ar" ? "rtl" : "ltr";
+    document.title = t("pageTitle");
+
+    var nodes = document.querySelectorAll("[data-i18n]");
+    for (var i = 0; i < nodes.length; i++) {
+      nodes[i].textContent = t(nodes[i].getAttribute("data-i18n"));
+    }
+    var aria = document.querySelectorAll("[data-i18n-aria]");
+    for (var j = 0; j < aria.length; j++) {
+      aria[j].setAttribute("aria-label", t(aria[j].getAttribute("data-i18n-aria")));
+    }
+    $("langAr").classList.toggle("on", LANG === "ar");
+    $("langEn").classList.toggle("on", LANG === "en");
+    $("langAr").setAttribute("aria-pressed", LANG === "ar" ? "true" : "false");
+    $("langEn").setAttribute("aria-pressed", LANG === "en" ? "true" : "false");
+  }
+
+  function applyLang() {
+    applyStatic();
+    setConn(S.connected);
+    renderStatus();
+    renderReport();
+    renderAutoload();
+    renderRules();
+  }
+
+  function chooseLang(lang) {
+    if (lang === LANG) return;
+    LANG = lang;
+    try { localStorage.setItem(LANG_KEY, lang); } catch (e) {}
+    applyLang();
+  }
+
+  /* ---------- data loaders ---------- */
+
+  function loadAutoload() {
+    if (!S.autoloadAvailable) return;
+    api("/api/autoload").then(function (j) {
+      S.autoload = j;
+      $("autoloadSection").classList.remove("hidden");
+      renderAutoload();
+    }).catch(function (e) {
+      if (e && e.status === 404) {
+        S.autoloadAvailable = false;
+        $("autoloadSection").classList.add("hidden");
+      }
+    });
+  }
+
+  function loadRules() {
+    if (!S.rulesAvailable) return;
+    api("/api/rules").then(function (j) {
+      S.rules = j;
+      $("trustCard").classList.remove("hidden");
+      renderRules();
+    }).catch(function (e) {
+      if (e && e.status === 404) {
+        S.rulesAvailable = false;
+        $("trustCard").classList.add("hidden");
+      }
+    });
+  }
+
+  function reloadRules() {
+    var btn = $("rulesReload");
+    if (btn.disabled) return;
+    btn.disabled = true;
+    api("/api/rules/reload", { method: "POST" }).then(function (j) {
+      S.rules = j;
+      renderRules();
+      toast(t("trustReloaded", { g: fmtNum(j.known_good), b: fmtNum(j.known_bad) }), false);
+      loadAutoload();   // trust flags may change
+    }).catch(function (e) {
+      fail(e, "trustFailed");
+    }).then(function () {
+      btn.disabled = false;
+    });
   }
 
   /* ---------- polling ---------- */
@@ -700,7 +1313,18 @@ footer .roots span[dir="ltr"]{font-family:ui-monospace,SFMono-Regular,Menlo,Cons
       });
     }).then(function () {
       renderReport();
-      var scanning = !!(S.status && S.status.scanning) && okStatus;
+      var st = S.status;
+      var scanning = !!(st && st.scanning) && okStatus;
+
+      /* Autoload: once on load, again whenever a scan finishes. */
+      if (S.autoloadAvailable && !scanning && okStatus) {
+        var scanEp = st && st.last_scan ? Number(st.last_scan.time_epoch || 0) : 0;
+        if (S.autoloadSeen === null || scanEp !== S.autoloadSeen) {
+          S.autoloadSeen = scanEp;
+          loadAutoload();
+        }
+      }
+
       S.timer = setTimeout(poll, okStatus ? (scanning ? 2000 : 10000) : 3000);
     });
   }
@@ -708,33 +1332,33 @@ footer .roots span[dir="ltr"]{font-family:ui-monospace,SFMono-Regular,Menlo,Cons
   /* ---------- actions ---------- */
 
   function scanNow() {
-    if (!S.status) { toast("جارٍ التحميل…", false); return; }
+    if (!S.status) { toast(t("toastLoading"), false); return; }
     if (S.status.scanning) return;
     api("/api/scan", { method: "POST" }).then(function () {
-      toast("بدأ الفحص…", false);
+      toast(t("toastScanStarted"), false);
       poll();
     }).catch(function (e) {
-      fail(e, "تعذّر بدء الفحص");
+      fail(e, "toastScanFail");
       poll();
     });
   }
 
   function setBaseline() {
     if (!S.status || !S.status.can_baseline) {
-      toast("افحص أولًا ثم عيّن لقطة الأساس", true);
+      toast(t("toastScanFirst"), true);
       return;
     }
     api("/api/baseline", { method: "POST" }).then(function (j) {
-      toast("تم تعيين لقطة الأساس (" + fmtNum(j.files) + " ملف)", false);
+      toast(t("toastBaselineSet", { n: fmtNum(j.files) }), false);
       poll();
     }).catch(function (e) {
-      fail(e, "تعذّر تعيين لقطة الأساس");
+      fail(e, "toastBaselineFail");
       poll();
     });
   }
 
   function togglePower() {
-    if (!S.status) { toast("جارٍ التحميل…", false); return; }
+    if (!S.status) { toast(t("toastLoading"), false); return; }
     if (S.busy) return;
     var next = !S.status.enabled;
     S.busy = true;
@@ -743,10 +1367,10 @@ footer .roots span[dir="ltr"]{font-family:ui-monospace,SFMono-Regular,Menlo,Cons
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ enabled: next })
     }).then(function () {
-      toast(next ? "تم تفعيل الحماية — الحماية شغّالة" : "تم إيقاف الحماية — الحماية متوقفة", false);
+      toast(next ? t("toastEnabled") : t("toastDisabled"), false);
       poll();
     }).catch(function (e) {
-      fail(e, "تعذّر تغيير الحالة");
+      fail(e, "toastToggleFail");
       poll();
     }).then(function () {
       S.busy = false;
@@ -758,9 +1382,16 @@ footer .roots span[dir="ltr"]{font-family:ui-monospace,SFMono-Regular,Menlo,Cons
   $("power").addEventListener("click", togglePower);
   $("scanBtn").addEventListener("click", scanNow);
   $("baseBtn").addEventListener("click", setBaseline);
+  $("rulesReload").addEventListener("click", reloadRules);
+  $("langAr").addEventListener("click", function () { chooseLang("ar"); });
+  $("langEn").addEventListener("click", function () { chooseLang("en"); });
 
-  renderReport();
+  applyStatic();
+  setConn(null);
+  renderAutoload();
+  renderRules();
   poll();
+  loadRules();
 })();
 </script>
 </body>

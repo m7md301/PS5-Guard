@@ -1,6 +1,6 @@
-/* main.c - PS5 Guard v0.1 PoC payload entry + HTTP server.
+/* main.c - PS5 Guard v0.2 payload entry + HTTP server.
  *
- * Serves an embedded Arabic RTL web UI and a small JSON API on port 5920
+ * Serves an embedded Arabic/English RTL/LTR web UI and a small JSON API on port 5920
  * (walks forward to 5921..5929 if busy). All scan/baseline/diff logic lives
  * in guard.c; this file only parses CLI/env and routes HTTP requests.
  *
@@ -33,7 +33,7 @@ static void usage(const char *argv0)
     printf("usage: %s [--data DIR] [--port N] [--bind ADDR] [--roots CSV]\n"
            "          [--no-autoscan] [--autoscan-delay-ms N]\n"
            "env: GUARD_DATA, GUARD_PORT, GUARD_BIND, GUARD_ROOTS,\n"
-           "     GUARD_NO_AUTOSCAN\n", argv0);
+           "     GUARD_NO_AUTOSCAN, GUARD_SYSROOT\n", argv0);
 }
 
 static void fmt_local(int64_t epoch, char *out, size_t outsz)
@@ -201,6 +201,34 @@ static void handle_baseline(int fd)
     jb_free(&b);
 }
 
+static void handle_autoload(int fd)
+{
+    jbuf b;
+
+    jb_init(&b);
+    if (guard_autoload_json(&b) != 0 || b.oom) {
+        jb_free(&b);
+        http_send_error(fd, 500, "out of memory");
+        return;
+    }
+    http_send_json(fd, 200, b.data, b.len);
+    jb_free(&b);
+}
+
+static void handle_rules(int fd)
+{
+    jbuf b;
+
+    jb_init(&b);
+    if (guard_rules_json(&b) != 0 || b.oom) {
+        jb_free(&b);
+        http_send_error(fd, 500, "out of memory");
+        return;
+    }
+    http_send_json(fd, 200, b.data, b.len);
+    jb_free(&b);
+}
+
 /* ---- request dispatch -------------------------------------------------- */
 
 static int is_get_or_head(const http_req *r)
@@ -266,6 +294,24 @@ static void handle_client(int fd)
             return;
         }
         handle_baseline(fd);
+    } else if (strcmp(req.path, "/api/autoload") == 0) {
+        if (!is_get_or_head(&req)) {
+            http_send_error(fd, 405, "use GET");
+            return;
+        }
+        handle_autoload(fd);
+    } else if (strcmp(req.path, "/api/rules") == 0) {
+        if (!is_get_or_head(&req)) {
+            http_send_error(fd, 405, "use GET");
+            return;
+        }
+        handle_rules(fd);
+    } else if (strcmp(req.path, "/api/rules/reload") == 0) {
+        if (strcmp(req.method, "POST") != 0) {
+            http_send_error(fd, 405, "use POST");
+            return;
+        }
+        handle_rules(fd);
     } else {
         http_send_error(fd, 404, "unknown endpoint");
     }

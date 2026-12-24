@@ -1,5 +1,5 @@
 #!/bin/sh
-# Host smoke test for PS5 Guard v0.1.
+# Host smoke test for PS5 Guard v0.2.
 #
 # Drives the real host binary over HTTP with curl and checks every response
 # with python3 json asserts:
@@ -8,6 +8,7 @@
 #   enabled toggle persistence + guard.ini other keys kept
 #   startup auto-scan semantics (enabled + baseline) and manual scan when off
 #   port fallback 59xx walk-forward behaviour, HTTP 404/405, RTL UI + HEAD
+#   autoload audit fixture (GUARD_SYSROOT) + trust-list seeds + bilingual UI
 set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -19,6 +20,7 @@ command -v python3 >/dev/null 2>&1 || { echo "python3 is required"; exit 1; }
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/ps5-guard-test.XXXXXX") || exit 1
 DATA="$WORK/data"
 FIX="$WORK/fix"
+SYS="$WORK/sysroot"
 PIDS=""
 FAIL=0
 CHECKS=0
@@ -72,9 +74,22 @@ printf '\177ELF\002\001\001\000' > "$FIX/homebrew/fake.elf"
 head -c 4096 /dev/zero > "$FIX/homebrew/sub/dir/data.bin"
 ROOTS="$FIX/homebrew,$FIX/payloads,$FIX/nonexistent"
 
+# Autoload audit fixture tree, addressed through GUARD_SYSROOT.
+mkdir -p "$SYS/data/pldmgr/payloads/local/ps5switch/sub" \
+         "$SYS/data/OnionHEN/payloads" "$SYS/data/etaHEN/daemons"
+printf '# pldmgr autoload list\n! disabled-entry\nlocal/ps5switch\n\nrepo/kstuff-ng@e8cce5d1\n' \
+  > "$SYS/data/pldmgr/autoload.txt"
+printf 'AUTOLOAD_ENABLED=true\nAUTOLOAD_DELAY=3\n' \
+  > "$SYS/data/pldmgr/pldmgr_config.txt"
+printf '\177ELF\002\001\001\000' > "$SYS/data/pldmgr/payloads/local/ps5switch/payload.elf"
+printf 'local note\n' > "$SYS/data/pldmgr/payloads/local/ps5switch/sub/readme.txt"
+printf 'hidden\n' > "$SYS/data/pldmgr/payloads/local/ps5switch/.hidden"
+printf '\177ELF\002\001\001\000' > "$SYS/data/OnionHEN/payloads/x.elf.auto_start"
+printf '\177ELF\002\001\001\000' > "$SYS/data/etaHEN/daemons/util.elf"
+
 start_srv() { # <port> <log> [extra args...]
   port=$1; log=$2; shift 2
-  GUARD_DATA="$DATA" "$BIN" --port "$port" --bind 127.0.0.1 "$@" >"$log" 2>&1 &
+  GUARD_DATA="$DATA" GUARD_SYSROOT="$SYS" "$BIN" --port "$port" --bind 127.0.0.1 "$@" >"$log" 2>&1 &
   LAST_PID=$!
   PIDS="$PIDS $LAST_PID"
   i=0
@@ -118,7 +133,7 @@ ST=$(curl -s --max-time 5 "http://127.0.0.1:$MAIN/api/status")
 if python3 - "$ST" "$MAIN" "$ROOTS" <<'PY'
 import json, sys
 d = json.loads(sys.argv[1]); port = int(sys.argv[2]); roots = sys.argv[3].split(",")
-assert d["ok"] is True and d["version"] == "0.1.0"
+assert d["ok"] is True and d["version"] == "0.2.0"
 assert d["enabled"] is True and d["scanning"] is False
 assert d["has_baseline"] is False and d["baseline_files"] == 0
 assert d["last_scan"]["state"] == "never"
@@ -253,6 +268,64 @@ assert re.search(r"^enabled=1$", ini, re.M) and "custom_key=keepme" in ini
 PY
 then pass "POST /api/enabled true -> 200, guard.ini enabled=1"; else bad "enabled true persistence ($CODE)"; fi
 
+echo "== autoload audit (GUARD_SYSROOT fixture) =="
+curl -s --max-time 5 "http://127.0.0.1:$MAIN/api/autoload" > "$WORK/autoload.json"
+if python3 - "$WORK/autoload.json" "$SYS" <<'PY'
+import json, sys, hashlib, os
+d = json.load(open(sys.argv[1])); sysroot = sys.argv[2]
+assert d["ok"] is True and len(d["time"]) >= 19, d.get("time")
+assert d["meta"] == {"autoload_enabled": True, "autoload_delay": "3"}, d["meta"]
+e = d["entries"]
+assert [x["source"] for x in e] == ["pldmgr", "pldmgr", "onionhen", "etahen"], [x["source"] for x in e]
+by = {(x["source"], x["id"]): x for x in e}
+p = by[("pldmgr", "local/ps5switch")]
+assert p["status"] == "present", p
+assert p["path"] == sysroot + "/data/pldmgr/payloads/local/ps5switch", p["path"]
+assert [f["name"] for f in p["files"]] == ["payload.elf", "sub/readme.txt"], [f["name"] for f in p["files"]]
+f0 = p["files"][0]
+assert f0["elf"] is True and f0["flags"] == [] and f0["size"] == 8, f0
+sha = hashlib.sha256(open(os.path.join(sysroot, "data/pldmgr/payloads/local/ps5switch/payload.elf"), "rb").read()).hexdigest()
+assert f0["sha256"] == sha, (f0["sha256"], sha)
+assert p["files"][1]["elf"] is False and p["files"][1]["flags"] == []
+m = by[("pldmgr", "repo/kstuff-ng@e8cce5d1")]
+assert m["status"] == "missing" and m["files"] == [], m
+assert m["path"].endswith("/data/pldmgr/payloads/repo/kstuff-ng@e8cce5d1"), m["path"]
+o = by[("onionhen", "payloads")]
+assert o["status"] == "present" and [f["name"] for f in o["files"]] == ["x.elf.auto_start"], o
+assert o["files"][0]["elf"] is True and o["files"][0]["sha256"]
+t = by[("etahen", "daemons")]
+assert t["status"] == "present" and [f["name"] for f in t["files"]] == ["util.elf"], t
+assert t["files"][0]["elf"] is True
+assert ("etahen", "payloads") not in by
+assert d["summary"] == {"entries": 4, "present": 3, "missing": 1, "files": 4, "unknown_elfs": 3}, d["summary"]
+PY
+then pass "GET /api/autoload: pldmgr present/missing, hashes, OnionHEN .auto_start, etaHEN daemons, summary"; else bad "autoload audit"; fi
+
+echo "== trust lists: first-run seed + /api/rules =="
+SEED_GOOD=$(python3 - "$ROOT/rules/known_good.txt" <<'PY'
+import re, sys
+n = 0
+for line in open(sys.argv[1], encoding="utf-8"):
+    tok = line.strip().split()
+    if tok and not tok[0].startswith("#") and re.fullmatch(r"[0-9a-f]{64}", tok[0]):
+        n += 1
+print(n)
+PY
+)
+curl -s --max-time 5 "http://127.0.0.1:$MAIN/api/rules" > "$WORK/rules.json"
+if [ "$SEED_GOOD" -ge 4 ] && cmp -s "$DATA/rules/known_good.txt" "$ROOT/rules/known_good.txt" && \
+   cmp -s "$DATA/rules/known_bad.txt" "$ROOT/rules/known_bad.txt" && \
+   python3 - "$WORK/rules.json" "$SEED_GOOD" "$DATA" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); exp = int(sys.argv[2]); data = sys.argv[3]
+assert d["ok"] is True and d["known_good"] == exp, (d["known_good"], exp)
+assert d["known_good"] >= 4 and d["known_bad"] == 0, d
+assert isinstance(d["updated"], str) and len(d["updated"]) >= 10, d["updated"]
+assert d["paths"]["known_good"] == data + "/rules/known_good.txt", d["paths"]
+assert d["paths"]["known_bad"] == data + "/rules/known_bad.txt", d["paths"]
+PY
+then pass "seed rules written on first run; GET /api/rules counts ($SEED_GOOD known-good), updated, paths"; else bad "trust-list seed / rules API"; fi
+
 echo "== change the filesystem + rules, second scan =="
 printf '\177ELF\002\001\001\000' > "$FIX/payloads/new.elf"
 printf 'more-bytes-appended\n' >> "$FIX/homebrew/fake.elf"
@@ -316,6 +389,16 @@ assert disk["counts"] == c and disk["suspicious"] == s
 PY
 then pass "report: added=1 changed=1 removed=1 suspicious=2 (+rules, prev, order)"; else bad "second report"; fi
 
+echo "== trust lists: reload after edits =="
+CODE=$(curl -s -o "$WORK/reload.json" -w '%{http_code}' -X POST "http://127.0.0.1:$MAIN/api/rules/reload")
+if [ "$CODE" = "200" ] && python3 - "$WORK/reload.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["ok"] is True and d["known_good"] == 1 and d["known_bad"] == 1, d
+assert isinstance(d["updated"], str) and len(d["updated"]) >= 10, d["updated"]
+PY
+then pass "POST /api/rules/reload -> 200, re-reads edited rules (known_good=1, known_bad=1)"; else bad "rules reload ($CODE)"; fi
+
 echo "== HTTP edge cases + embedded UI =="
 CODE=$(curl -s -o "$WORK/out.json" -w '%{http_code}' "http://127.0.0.1:$MAIN/api/nope")
 if [ "$CODE" = "404" ] && python3 - "$WORK/out.json" <<'PY'
@@ -349,8 +432,21 @@ assert "https://" not in body and "<script src" not in body and "<link" not in b
 PY
 then pass "GET / serves RTL Arabic UI; HEAD Content-Length matches body; no external assets"; else bad "UI / HEAD check"; fi
 
+echo "== bilingual UI strings =="
+if python3 - "$WORK/index.html" <<'PY'
+import sys
+body = open(sys.argv[1], encoding="utf-8").read()
+for s in ("Protection is OFF", "Protection is ON", "الحماية متوقفة",
+          "ON — protection is active", "OFF — protection is off",
+          "Autoload", "الأوتولود", "Trust lists", "قواعد الثقة",
+          "Known good", "موثوق", "known bad", "خبيث معروف",
+          'data-lang="en"', "guard_lang", "navigator.language"):
+    assert s in body, s
+PY
+then pass "embedded UI carries Arabic + English text, lang switch and guard_lang storage"; else bad "bilingual UI strings"; fi
+
 echo "== port fallback (MAIN busy -> FALLBACK) =="
-GUARD_DATA="$DATA" "$BIN" --port "$MAIN" --bind 127.0.0.1 --no-autoscan --roots "$ROOTS" \
+GUARD_DATA="$DATA" GUARD_SYSROOT="$SYS" "$BIN" --port "$MAIN" --bind 127.0.0.1 --no-autoscan --roots "$ROOTS" \
   > "$WORK/server-fallback.log" 2>&1 &
 FB_PID=$!
 PIDS="$PIDS $FB_PID"

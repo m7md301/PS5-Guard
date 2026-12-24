@@ -1,4 +1,4 @@
-/* guard.c - PS5 Guard v0.1 core.
+/* guard.c - PS5 Guard v0.2 core.
  *
  * Read-only scanner + snapshot/diff:
  *   - walks configured roots (opendir/readdir/lstat, never follows symlinks)
@@ -7,8 +7,13 @@
  *   - flags added/changed entries (elf, script, autoload-path, known-bad/good)
  *   - writes report.json and keeps the latest report in memory
  *
+ * v0.2 adds: first-run seed of rules/known_good.txt + known_bad.txt from
+ * embedded rule text (never overwriting user edits), the autoload audit
+ * (pldmgr / OnionHEN / etaHEN) and trust-list status/reload endpoints.
+ *
  * The only files ever written are inside the data directory:
- *   guard.ini, baseline.json, report.json (plus *.tmp rename siblings).
+ *   guard.ini, baseline.json, report.json, rules/ text files, and .tmp
+ *   rename siblings.
  */
 #define _GNU_SOURCE
 #include "guard.h"
@@ -44,6 +49,7 @@
 #define GUARD_RULES_LINE       (256 * 1024)   /* max bytes per rules file */
 #define GUARD_BASELINE_MAX     (64u * 1024u * 1024u)
 #define GUARD_INI_MAX          (256u * 1024u)
+#define GUARD_AUTOLOAD_MAX     (1024u * 1024u)
 
 #define DEFAULT_ROOTS "/data/homebrew,/data/OnionHEN/payloads,/data/etaHEN/payloads,/data/pldmgr/payloads"
 
@@ -58,6 +64,12 @@
 #define GF_KNOWN_BAD   0x08
 #define GF_KNOWN_GOOD  0x10
 #define GF_SUSPICIOUS  (GF_ELF | GF_SCRIPT | GF_AUTOLOAD | GF_KNOWN_BAD)
+
+/* Rule seeds embedded by the Makefile (xxd -i over the rules/ text files). */
+extern unsigned char GUARD_RULES_KNOWN_GOOD[];
+extern unsigned int  GUARD_RULES_KNOWN_GOOD_len;
+extern unsigned char GUARD_RULES_KNOWN_BAD[];
+extern unsigned int  GUARD_RULES_KNOWN_BAD_len;
 
 typedef struct {
     char    *path;
@@ -98,6 +110,7 @@ typedef struct {
     int      port_base;
     int      port_bound;
     char     data_dir[GUARD_MAX_PATH];
+    char     sysroot[GUARD_MAX_PATH];   /* GUARD_SYSROOT prefix for /data/... */
     char     roots_csv[GUARD_MAX_PATH];
     char     roots[GUARD_MAX_ROOTS][GUARD_MAX_PATH];
     int      nroots;
@@ -156,6 +169,11 @@ static void guard_log(const char *fmt, ...)
 }
 
 static pthread_mutex_t MU = PTHREAD_MUTEX_INITIALIZER;
+
+/* Shared 64 KiB hashing buffer + lock: the scan thread and /api/autoload
+ * client threads can hash concurrently, so the buffer is serialized. */
+static uint8_t HASH_BUF[64 * 1024];
+static pthread_mutex_t HASH_MU = PTHREAD_MUTEX_INITIALIZER;
 
 /* ---- small helpers ---------------------------------------------------- */
 
@@ -347,6 +365,28 @@ static int write_file_atomic(const char *path, const char *data, size_t len,
         return -1;
     }
     return 0;
+}
+
+/* First-run rule seeds: write only when the data file does not exist yet, so
+ * user edits (and rules added after the first run) always survive. */
+static void seed_rules_file(const char *rules_dir, const char *name,
+                            const unsigned char *data, unsigned int len)
+{
+    char path[GUARD_MAX_PATH + 64];
+    char err[256] = "";
+
+    if (!data || len == 0)
+        return;
+    if (snprintf(path, sizeof(path), "%s/%s", rules_dir, name) >=
+        (int)sizeof(path))
+        return;
+    if (access(path, F_OK) == 0)
+        return;
+    if (write_file_atomic(path, (const char *)data, (size_t)len, err,
+                          sizeof(err)) != 0)
+        printf("ps5-guard: could not write seed %s: %s\n", path, err);
+    else
+        printf("ps5-guard: seeded %s (%u bytes)\n", path, len);
 }
 
 /* ---- guard_list ------------------------------------------------------- */
@@ -1176,6 +1216,527 @@ static void emit_flags(jbuf *b, int flags)
     jb_putc(b, ']');
 }
 
+/* ---- autoload audit --------------------------------------------------- */
+
+typedef struct {
+    char    *name;
+    uint64_t size;
+    char     sha[65];
+    int      elf;
+    int      flags;      /* rules flags only: GF_KNOWN_BAD / GF_KNOWN_GOOD */
+} al_file;
+
+typedef struct {
+    al_file *v;
+    size_t   n;
+    size_t   cap;
+} al_list;
+
+static void sysroot_path(char *out, size_t outsz, const char *abs)
+{
+    snprintf(out, outsz, "%s%s", G.sysroot, abs);
+}
+
+static void al_list_free(al_list *l)
+{
+    size_t i;
+
+    if (!l)
+        return;
+    for (i = 0; i < l->n; i++)
+        free(l->v[i].name);
+    free(l->v);
+    memset(l, 0, sizeof(*l));
+}
+
+static int al_list_push(al_list *l, const char *name, uint64_t size,
+                        const char *sha, int elf, int flags)
+{
+    if (l->n == l->cap) {
+        size_t   nc = l->cap ? l->cap * 2 : 16;
+        al_file *nv = realloc(l->v, nc * sizeof(*nv));
+
+        if (!nv)
+            return -1;
+        l->v = nv;
+        l->cap = nc;
+    }
+    memset(&l->v[l->n], 0, sizeof(l->v[l->n]));
+    l->v[l->n].name = strdup(name ? name : "");
+    if (!l->v[l->n].name)
+        return -1;
+    l->v[l->n].size = size;
+    copy_str(l->v[l->n].sha, sizeof(l->v[l->n].sha), sha);
+    l->v[l->n].elf = elf;
+    l->v[l->n].flags = flags;
+    l->n++;
+    return 0;
+}
+
+/* Hash a regular file (<= 128 MiB, magic always read). sha "" when bigger.
+ * Returns 0 when the file could be read. */
+static int hash_meta(const char *path, uint64_t size, char sha[65],
+                     int *is_elf)
+{
+    int        fd;
+    uint8_t    magic[4];
+    size_t     mlen = 0;
+    sha256_ctx ctx;
+    uint8_t    h[32];
+    ssize_t    n;
+    int        err = 0;
+
+    if (sha)
+        sha[0] = '\0';
+    if (is_elf)
+        *is_elf = 0;
+    fd = open(path, O_RDONLY | O_NOFOLLOW);
+    if (fd < 0)
+        return -1;
+    if (size > GUARD_MAX_HASH_BYTES) {
+        n = read(fd, magic, sizeof(magic));
+        close(fd);
+        if (n == 4 && magic[0] == 0x7f && magic[1] == 'E' &&
+            magic[2] == 'L' && magic[3] == 'F' && is_elf)
+            *is_elf = 1;
+        return 0;
+    }
+    pthread_mutex_lock(&HASH_MU);
+    sha256_init(&ctx);
+    while ((n = read(fd, HASH_BUF, sizeof(HASH_BUF))) > 0) {
+        if (mlen < 4) {
+            size_t take = (size_t)n < 4 - mlen ? (size_t)n : 4 - mlen;
+
+            memcpy(magic + mlen, HASH_BUF, take);
+            mlen += take;
+        }
+        sha256_update(&ctx, HASH_BUF, (size_t)n);
+    }
+    if (n < 0)
+        err = 1;
+    pthread_mutex_unlock(&HASH_MU);
+    close(fd);
+    if (err)
+        return -1;
+    sha256_final(&ctx, h);
+    if (sha)
+        sha256_hex(h, sha);
+    if (is_elf && mlen == 4 && magic[0] == 0x7f && magic[1] == 'E' &&
+        magic[2] == 'L' && magic[3] == 'F')
+        *is_elf = 1;
+    return 0;
+}
+
+static int al_rules_flags(const ruleset *bad, const ruleset *good,
+                          const char *sha)
+{
+    int fl = 0;
+
+    if (sha && sha[0]) {
+        if (ruleset_has(bad, sha))
+            fl |= GF_KNOWN_BAD;
+        if (ruleset_has(good, sha))
+            fl |= GF_KNOWN_GOOD;
+    }
+    return fl;
+}
+
+static int cmp_al_file(const void *a, const void *b)
+{
+    const al_file *x = a, *y = b;
+
+    return strcmp(x->name ? x->name : "", y->name ? y->name : "");
+}
+
+/* Collect regular files under root (depth <= 2, hidden skipped unless they
+ * are *.auto_start and keep_auto_start is set). Symlinks are never followed. */
+static void al_collect_dir(const char *root, const char *rel, int depth,
+                           al_list *out, int keep_auto_start,
+                           const ruleset *bad, const ruleset *good)
+{
+    char          dir[GUARD_MAX_PATH];
+    DIR          *d;
+    struct dirent *de;
+
+    if (rel && *rel) {
+        if (snprintf(dir, sizeof(dir), "%s/%s", root, rel) >=
+            (int)sizeof(dir))
+            return;
+    } else {
+        copy_str(dir, sizeof(dir), root);
+    }
+    d = opendir(dir);
+    if (!d)
+        return;
+
+    while ((de = readdir(d)) != NULL) {
+        char        full[GUARD_MAX_PATH];
+        char        name[GUARD_MAX_PATH];
+        struct stat st;
+        int         auto_start;
+
+        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0)
+            continue;
+        auto_start = ends_with_ci(de->d_name, ".auto_start");
+        if (de->d_name[0] == '.' && !(keep_auto_start && auto_start))
+            continue;
+        if (snprintf(full, sizeof(full), "%s/%s", dir, de->d_name) >=
+            (int)sizeof(full))
+            continue;
+        if (lstat(full, &st) != 0 || S_ISLNK(st.st_mode))
+            continue;
+        if (S_ISDIR(st.st_mode)) {
+            char nrel[GUARD_MAX_PATH];
+
+            if (depth >= 2 || de->d_name[0] == '.')
+                continue;
+            if (rel && *rel) {
+                if (snprintf(nrel, sizeof(nrel), "%s/%s", rel,
+                             de->d_name) >= (int)sizeof(nrel))
+                    continue;
+            } else {
+                copy_str(nrel, sizeof(nrel), de->d_name);
+            }
+            al_collect_dir(root, nrel, depth + 1, out, keep_auto_start,
+                           bad, good);
+            continue;
+        }
+        if (!S_ISREG(st.st_mode))
+            continue;
+
+        if (rel && *rel) {
+            if (snprintf(name, sizeof(name), "%s/%s", rel, de->d_name) >=
+                (int)sizeof(name))
+                continue;
+        } else {
+            copy_str(name, sizeof(name), de->d_name);
+        }
+        {
+            uint64_t size = st.st_size > 0 ? (uint64_t)st.st_size : 0;
+            char     sha[65] = "";
+            int      elf = 0;
+
+            if (hash_meta(full, size, sha, &elf) != 0)
+                continue;
+            if (!elf && (has_ext(name, "elf") || has_ext(name, "bin")))
+                elf = 1;
+            al_list_push(out, name, size, sha, elf,
+                         al_rules_flags(bad, good, sha));
+        }
+    }
+    closedir(d);
+}
+
+static void al_emit_file(jbuf *b, const al_file *f)
+{
+    jb_puts(b, "{\"name\":");
+    jb_str(b, f->name ? f->name : "");
+    jb_printf(b, ",\"size\":%llu,\"sha256\":",
+              (unsigned long long)f->size);
+    jb_str(b, f->sha);
+    jb_printf(b, ",\"elf\":%s,\"flags\":", f->elf ? "true" : "false");
+    emit_flags(b, f->flags);
+    jb_putc(b, '}');
+}
+
+/* Emit one entry, update summary counters, free the file list. */
+static void al_emit_entry(jbuf *b, int *first, const char *source,
+                          const char *id, const char *path, int present,
+                          al_list *files, long *entries, long *present_n,
+                          long *missing_n, long *files_total,
+                          long *unknown_total)
+{
+    size_t i;
+    long   unknown = 0;
+
+    if (!present) {
+        al_list_free(files);
+        files = NULL;
+    }
+    if (files) {
+        for (i = 0; i < files->n; i++) {
+            const al_file *f = &files->v[i];
+
+            if (f->elf && !(f->flags & (GF_KNOWN_GOOD | GF_KNOWN_BAD)))
+                unknown++;
+        }
+    }
+    if (!*first)
+        jb_putc(b, ',');
+    *first = 0;
+
+    jb_puts(b, "{\"source\":");
+    jb_str(b, source);
+    jb_puts(b, ",\"id\":");
+    jb_str(b, id);
+    jb_puts(b, ",\"path\":");
+    jb_str(b, path);
+    jb_puts(b, ",\"status\":");
+    jb_str(b, present ? "present" : "missing");
+    jb_puts(b, ",\"files\":[");
+    if (files) {
+        for (i = 0; i < files->n; i++) {
+            if (i)
+                jb_putc(b, ',');
+            al_emit_file(b, &files->v[i]);
+        }
+    }
+    jb_puts(b, "]}");
+
+    (*entries)++;
+    if (present)
+        (*present_n)++;
+    else
+        (*missing_n)++;
+    if (files) {
+        *files_total += (long)files->n;
+        *unknown_total += unknown;
+    }
+    al_list_free(files);
+}
+
+/* One directory-sourced entry (OnionHEN payloads, etaHEN payloads/daemons).
+ * Missing or empty dirs are skipped silently. */
+static void al_emit_dir(jbuf *b, int *first, const char *source,
+                        const char *id, const char *dir, int keep_auto_start,
+                        const ruleset *bad, const ruleset *good,
+                        long *entries, long *present_n, long *missing_n,
+                        long *files_total, long *unknown_total)
+{
+    struct stat st;
+    al_list     files;
+
+    memset(&files, 0, sizeof(files));
+    if (stat(dir, &st) != 0 || !S_ISDIR(st.st_mode))
+        return;
+    al_collect_dir(dir, "", 0, &files, keep_auto_start, bad, good);
+    if (files.n == 0) {
+        al_list_free(&files);
+        return;
+    }
+    if (files.n > 1)
+        qsort(files.v, files.n, sizeof(files.v[0]), cmp_al_file);
+    al_emit_entry(b, first, source, id, dir, 1, &files, entries, present_n,
+                  missing_n, files_total, unknown_total);
+}
+
+/* pldmgr_config.txt: AUTOLOAD_ENABLED (bool, -1 = unknown) + AUTOLOAD_DELAY. */
+static void pldmgr_meta(int *enabled, char *delay, size_t delaysz)
+{
+    char  path[GUARD_MAX_PATH + 64];
+    char *buf;
+    char *save = NULL, *line;
+
+    *enabled = -1;
+    if (delay && delaysz)
+        delay[0] = '\0';
+    sysroot_path(path, sizeof(path), "/data/pldmgr/pldmgr_config.txt");
+    buf = read_file_all(path, GUARD_AUTOLOAD_MAX, NULL);
+    if (!buf)
+        return;
+    for (line = strtok_r(buf, "\n", &save); line;
+         line = strtok_r(NULL, "\n", &save)) {
+        char  *eq, *key, *val;
+        size_t vl;
+
+        trim_inplace(line);
+        if (!line[0] || line[0] == '#' || line[0] == ';')
+            continue;
+        eq = strchr(line, '=');
+        if (!eq)
+            continue;
+        *eq = '\0';
+        key = line;
+        val = eq + 1;
+        trim_inplace(key);
+        trim_inplace(val);
+        vl = strlen(val);
+        if (vl >= 2 && val[0] == '"' && val[vl - 1] == '"') {
+            val[vl - 1] = '\0';
+            val++;
+        }
+        if (strcasecmp(key, "AUTOLOAD_ENABLED") == 0) {
+            if (!strcasecmp(val, "true") || !strcmp(val, "1") ||
+                !strcasecmp(val, "yes") || !strcasecmp(val, "on"))
+                *enabled = 1;
+            else if (!strcasecmp(val, "false") || !strcmp(val, "0") ||
+                     !strcasecmp(val, "no") || !strcasecmp(val, "off"))
+                *enabled = 0;
+            else
+                *enabled = -1;
+        } else if (strcasecmp(key, "AUTOLOAD_DELAY") == 0) {
+            if (val[0] && delay && delaysz)
+                snprintf(delay, delaysz, "%s", val);
+        }
+    }
+    free(buf);
+}
+
+int guard_autoload_json(jbuf *b)
+{
+    char    base[GUARD_MAX_PATH];
+    char    path[GUARD_MAX_PATH + 64];
+    char    pgood[GUARD_MAX_PATH + 48];
+    char    pbad[GUARD_MAX_PATH + 48];
+    char    tstr[64];
+    char    meta_delay[128] = "";
+    int     meta_enabled = -1;
+    int     first = 1;
+    long    entries = 0, present_n = 0, missing_n = 0;
+    long    files_total = 0, unknown_total = 0;
+    ruleset bad, good;
+    char   *buf;
+    int64_t now = (int64_t)time(NULL);
+
+    snprintf(pbad, sizeof(pbad), "%s/rules/known_bad.txt", G.data_dir);
+    snprintf(pgood, sizeof(pgood), "%s/rules/known_good.txt", G.data_dir);
+    rules_load(&bad, pbad);
+    rules_load(&good, pgood);
+
+    pldmgr_meta(&meta_enabled, meta_delay, sizeof(meta_delay));
+    fmt_local(now, tstr, sizeof(tstr));
+
+    jb_puts(b, "{\"ok\":true,\"time\":");
+    jb_str(b, tstr);
+    jb_puts(b, ",\"meta\":{\"autoload_enabled\":");
+    if (meta_enabled >= 0)
+        jb_puts(b, meta_enabled ? "true" : "false");
+    else
+        jb_puts(b, "null");
+    jb_puts(b, ",\"autoload_delay\":");
+    if (meta_delay[0])
+        jb_str(b, meta_delay);
+    else
+        jb_puts(b, "null");
+    jb_puts(b, "},\"entries\":[");
+
+    /* pldmgr: autoload.txt lists payload ids (one directory per id). */
+    sysroot_path(base, sizeof(base), "/data/pldmgr");
+    snprintf(path, sizeof(path), "%s/autoload.txt", base);
+    buf = read_file_all(path, GUARD_AUTOLOAD_MAX, NULL);
+    if (buf) {
+        char *save = NULL, *line;
+
+        for (line = strtok_r(buf, "\n", &save); line;
+             line = strtok_r(NULL, "\n", &save)) {
+            char        dir[GUARD_MAX_PATH + 64];
+            struct stat st;
+            al_list     files;
+            int         is_dir;
+
+            trim_inplace(line);
+            if (!line[0] || line[0] == '#' || line[0] == '!')
+                continue;
+            if (line[0] == '/' || strstr(line, "..") != NULL)
+                continue;               /* never escape the payloads dir */
+            if (snprintf(dir, sizeof(dir), "%s/payloads/%s", base, line) >=
+                (int)sizeof(dir))
+                continue;
+            memset(&files, 0, sizeof(files));
+            is_dir = (stat(dir, &st) == 0 && S_ISDIR(st.st_mode));
+            if (is_dir) {
+                al_collect_dir(dir, "", 0, &files, 0, &bad, &good);
+                if (files.n > 1)
+                    qsort(files.v, files.n, sizeof(files.v[0]), cmp_al_file);
+            }
+            al_emit_entry(b, &first, "pldmgr", line, dir, is_dir, &files,
+                          &entries, &present_n, &missing_n, &files_total,
+                          &unknown_total);
+        }
+        free(buf);
+    }
+
+    /* OnionHEN: payloads dir (+ *.auto_start files). */
+    sysroot_path(base, sizeof(base), "/data/OnionHEN");
+    snprintf(path, sizeof(path), "%s/payloads", base);
+    al_emit_dir(b, &first, "onionhen", "payloads", path, 1, &bad, &good,
+                &entries, &present_n, &missing_n, &files_total,
+                &unknown_total);
+
+    /* etaHEN: payloads + daemons dirs. */
+    sysroot_path(base, sizeof(base), "/data/etaHEN");
+    snprintf(path, sizeof(path), "%s/payloads", base);
+    al_emit_dir(b, &first, "etahen", "payloads", path, 1, &bad, &good,
+                &entries, &present_n, &missing_n, &files_total,
+                &unknown_total);
+    snprintf(path, sizeof(path), "%s/daemons", base);
+    al_emit_dir(b, &first, "etahen", "daemons", path, 1, &bad, &good,
+                &entries, &present_n, &missing_n, &files_total,
+                &unknown_total);
+
+    jb_printf(b, "],\"summary\":{\"entries\":%ld,\"present\":%ld,"
+                 "\"missing\":%ld,\"files\":%ld,\"unknown_elfs\":%ld}}",
+              entries, present_n, missing_n, files_total, unknown_total);
+
+    ruleset_free(&bad);
+    ruleset_free(&good);
+    return b->oom ? -1 : 0;
+}
+
+/* ---- trust lists status ----------------------------------------------- */
+
+int guard_rules_json(jbuf *b)
+{
+    char     pgood[GUARD_MAX_PATH + 48];
+    char     pbad[GUARD_MAX_PATH + 48];
+    char     ug[64] = "", ub[64] = "", uu[64] = "";
+    ruleset  good, bad;
+    struct stat sg, sb;
+    int      hg, hb;
+    int64_t  tg = 0, tb = 0, tu;
+
+    snprintf(pgood, sizeof(pgood), "%s/rules/known_good.txt", G.data_dir);
+    snprintf(pbad, sizeof(pbad), "%s/rules/known_bad.txt", G.data_dir);
+    rules_load(&good, pgood);
+    rules_load(&bad, pbad);
+
+    hg = stat(pgood, &sg) == 0;
+    hb = stat(pbad, &sb) == 0;
+    if (hg) {
+        tg = (int64_t)sg.st_mtime;
+        fmt_local(tg, ug, sizeof(ug));
+    }
+    if (hb) {
+        tb = (int64_t)sb.st_mtime;
+        fmt_local(tb, ub, sizeof(ub));
+    }
+    tu = tg > tb ? tg : tb;
+    if (tu > 0)
+        fmt_local(tu, uu, sizeof(uu));
+
+    jb_puts(b, "{\"ok\":true");
+    jb_printf(b, ",\"known_good\":%zu,\"known_bad\":%zu",
+              good.n, bad.n);
+    jb_puts(b, ",\"updated\":");
+    jb_str(b, uu);
+    jb_printf(b, ",\"updated_epoch\":%lld", (long long)tu);
+    jb_puts(b, ",\"paths\":{\"known_good\":");
+    jb_str(b, pgood);
+    jb_puts(b, ",\"known_bad\":");
+    jb_str(b, pbad);
+    jb_puts(b, "},\"files\":{\"known_good\":");
+    if (hg) {
+        jb_puts(b, "{\"exists\":true,\"updated\":");
+        jb_str(b, ug);
+        jb_printf(b, ",\"updated_epoch\":%lld}", (long long)tg);
+    } else {
+        jb_puts(b, "null");
+    }
+    jb_puts(b, ",\"known_bad\":");
+    if (hb) {
+        jb_puts(b, "{\"exists\":true,\"updated\":");
+        jb_str(b, ub);
+        jb_printf(b, ",\"updated_epoch\":%lld}", (long long)tb);
+    } else {
+        jb_puts(b, "null");
+    }
+    jb_puts(b, "}}");
+
+    ruleset_free(&good);
+    ruleset_free(&bad);
+    return b->oom ? -1 : 0;
+}
+
 static void emit_entry(jbuf *b, const ref_entry *e)
 {
     const guard_file *f = e->f;
@@ -1302,6 +1863,7 @@ static void walk_file(const char *path, const struct stat *st, guard_list *out)
     fd = open(path, O_RDONLY | O_NOFOLLOW);
     if (fd < 0)
         return;
+    pthread_mutex_lock(&HASH_MU);
     sha256_init(&ctx);
     while ((n = read(fd, buf, sizeof(buf))) > 0) {
         if (mlen < 4) {
@@ -1315,6 +1877,7 @@ static void walk_file(const char *path, const struct stat *st, guard_list *out)
     }
     if (n < 0)
         err = 1;
+    pthread_mutex_unlock(&HASH_MU);
     close(fd);
     if (err)
         return;
@@ -1678,6 +2241,15 @@ int guard_init(const guard_options *opt)
                strerror(errno));
         return -1;
     }
+    /* Optional fixture prefix for host tests: /data/... -> $GUARD_SYSROOT/data/... */
+    if ((env = getenv("GUARD_SYSROOT")) && *env) {
+        size_t l;
+
+        copy_str(G.sysroot, sizeof(G.sysroot), env);
+        l = strlen(G.sysroot);
+        while (l > 1 && G.sysroot[l - 1] == '/')
+            G.sysroot[--l] = '\0';
+    }
 
     snprintf(ini_path, sizeof(ini_path), "%s/guard.ini", G.data_dir);
     ini_load(ini_path);
@@ -1712,12 +2284,17 @@ int guard_init(const guard_options *opt)
 
     snprintf(rules_dir, sizeof(rules_dir), "%s/rules", G.data_dir);
     mkdir_p(rules_dir);
+    seed_rules_file(rules_dir, "known_good.txt", GUARD_RULES_KNOWN_GOOD,
+                    GUARD_RULES_KNOWN_GOOD_len);
+    seed_rules_file(rules_dir, "known_bad.txt", GUARD_RULES_KNOWN_BAD,
+                    GUARD_RULES_KNOWN_BAD_len);
 
     baseline_load();
     report_load();
 
-    printf("ps5-guard: data=%s roots=%d enabled=%d baseline=%s report=%s\n",
-           G.data_dir, G.nroots, G.enabled, G.has_baseline ? "yes" : "no",
+    printf("ps5-guard: data=%s sysroot=%s roots=%d enabled=%d baseline=%s report=%s\n",
+           G.data_dir, G.sysroot[0] ? G.sysroot : "(none)", G.nroots,
+           G.enabled, G.has_baseline ? "yes" : "no",
            G.has_report ? "yes" : "no");
     return 0;
 }

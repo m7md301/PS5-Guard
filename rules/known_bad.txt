@@ -1,0 +1,9 @@
+# PS5 Guard known-bad hashes (SHA-256 of confirmed malicious PS5 payloads).
+#
+# Seed file — starts empty on purpose. Add one rule per line:
+#   <sha256>  <name or note>
+# Comment lines start with '#'. The payload never overwrites an existing
+# rules/known_bad.txt in the data directory, so your edits survive updates.
+#
+# Example:
+#   <64 hex chars>  fake-goldhen-2021.elf

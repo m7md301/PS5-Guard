@@ -1,4 +1,5 @@
-/* guard.h - PS5 Guard v0.1 core: config, scan, baseline, diff, report.
+/* guard.h - PS5 Guard v0.2 core: config, scan, baseline, diff, report,
+ * autoload audit and trust-list (rules) status.
  *
  * All state lives in guard.c behind one mutex. main.c is only HTTP + startup.
  */
@@ -10,7 +11,7 @@
 
 #include "json.h"
 
-#define GUARD_VERSION "0.1.0"
+#define GUARD_VERSION "0.2.0"
 #define GUARD_MAX_PATH 1024
 
 typedef struct {
@@ -38,6 +39,14 @@ void guard_set_bound_port(int port);
 
 /* GET /api/status payload. Returns 0 or -1 on allocation failure. */
 int guard_status_json(jbuf *b);
+
+/* GET /api/autoload payload: pldmgr / OnionHEN / etaHEN autoload audit with
+ * hashes and trust-list flags. Paths are prefixed by GUARD_SYSROOT (env). */
+int guard_autoload_json(jbuf *b);
+
+/* GET /api/rules and POST /api/rules/reload payload: re-reads the two rules
+ * files from disk and reports their hash counts + mtimes. */
+int guard_rules_json(jbuf *b);
 
 /* Latest report (malloc'd, NUL-terminated). NULL when there is none.
  * Caller frees. */
