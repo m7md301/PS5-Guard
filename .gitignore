@@ -3,3 +3,5 @@ build/
 *.o
 guard-data/
 .openclaw/
+
+__pycache__/

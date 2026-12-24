@@ -125,6 +125,20 @@ int http_read_request(int fd, http_req *r)
     strcpy(r->method, buf);
     strcpy(r->target, sp1 + 1);
 
+    /* Keep the raw header block so callers can read auth headers/cookies. */
+    {
+        const char *hs = line_end + 1;
+
+        if (line_end[1] == '\n')
+            hs = line_end + 2;
+        if ((size_t)(head_end - hs) < sizeof(r->headers) && head_end >= hs) {
+            size_t hl = (size_t)(head_end - hs);
+
+            memcpy(r->headers, hs, hl);
+            r->headers[hl] = '\0';
+        }
+    }
+
     /* Content-Length header (case-insensitive), bounded by head_end. */
     {
         const char *p = line_end + 1;
@@ -203,6 +217,7 @@ static const char *status_text(int code)
     case 202: return "Accepted";
     case 204: return "No Content";
     case 400: return "Bad Request";
+    case 401: return "Unauthorized";
     case 403: return "Forbidden";
     case 404: return "Not Found";
     case 405: return "Method Not Allowed";
@@ -210,14 +225,15 @@ static const char *status_text(int code)
     case 413: return "Payload Too Large";
     case 500: return "Internal Server Error";
     case 503: return "Service Unavailable";
+    case 429: return "Too Many Requests";
     default:  return "OK";
     }
 }
 
-int http_send(int fd, int code, const char *content_type,
-              const char *body, size_t len)
+int http_send_ex(int fd, int code, const char *content_type,
+                 const char *extra_headers, const char *body, size_t len)
 {
-    char head[512];
+    char head[1024];
     int  hn;
 
     if (!content_type)
@@ -231,9 +247,11 @@ int http_send(int fd, int code, const char *content_type,
                   "Content-Length: %zu\r\n"
                   "Cache-Control: no-store\r\n"
                   "X-Content-Type-Options: nosniff\r\n"
+                  "%s"
                   "Connection: close\r\n"
                   "\r\n",
-                  code, status_text(code), content_type, len);
+                  code, status_text(code), content_type, len,
+                  extra_headers ? extra_headers : "");
     if (hn <= 0 || (size_t)hn >= sizeof(head))
         return -1;
     if (http_send_all(fd, head, (size_t)hn) != 0)
@@ -243,9 +261,22 @@ int http_send(int fd, int code, const char *content_type,
     return 0;
 }
 
+int http_send(int fd, int code, const char *content_type,
+              const char *body, size_t len)
+{
+    return http_send_ex(fd, code, content_type, NULL, body, len);
+}
+
+int http_send_json_ex(int fd, int code, const char *extra_headers,
+                      const char *body, size_t len)
+{
+    return http_send_ex(fd, code, "application/json; charset=utf-8",
+                        extra_headers, body, len);
+}
+
 int http_send_json(int fd, int code, const char *body, size_t len)
 {
-    return http_send(fd, code, "application/json; charset=utf-8", body, len);
+    return http_send_json_ex(fd, code, NULL, body, len);
 }
 
 int http_send_file(int fd, int code, const char *content_type,
@@ -295,6 +326,58 @@ int http_send_error(int fd, int code, const char *msg)
     }
     http_send_json(fd, code, b.data, b.len);
     jb_free(&b);
+    return 0;
+}
+
+/* Case-insensitive (ASCII) name match against a "Name: value" line. */
+int http_header_get(const http_req *r, const char *name, char *out, size_t outsz)
+{
+    const char *p;
+    size_t      nlen;
+
+    if (!out || outsz == 0)
+        return -1;
+    out[0] = '\0';
+    if (!r || !name || !*name)
+        return 0;
+    nlen = strlen(name);
+    p = r->headers;
+    while (*p) {
+        const char *nl = strchr(p, '\n');
+        const char *le = nl ? nl : p + strlen(p);
+        const char *q = p;
+
+        if ((size_t)(le - p) > nlen + 1) {
+            size_t i;
+            int    eq = 1;
+
+            for (i = 0; i < nlen; i++)
+                if (tolower((unsigned char)q[i]) !=
+                    tolower((unsigned char)name[i])) {
+                    eq = 0;
+                    break;
+                }
+            if (eq && q[nlen] == ':') {
+                const char *v = q + nlen + 1;
+                size_t      vl;
+
+                while (v < le && (*v == ' ' || *v == '\t'))
+                    v++;
+                while (le > v && (le[-1] == '\r' || le[-1] == ' ' ||
+                                  le[-1] == '\t'))
+                    le--;
+                vl = (size_t)(le - v);
+                if (vl >= outsz)
+                    return -1;
+                memcpy(out, v, vl);
+                out[vl] = '\0';
+                return 1;
+            }
+        }
+        if (!nl)
+            break;
+        p = nl + 1;
+    }
     return 0;
 }
 

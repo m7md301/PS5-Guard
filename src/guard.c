@@ -1,29 +1,37 @@
-/* guard.c - PS5 Guard v0.2 core.
+/* guard.c - PS5 Guard v0.3 core.
  *
  * Read-only scanner + snapshot/diff:
  *   - walks configured roots (opendir/readdir/lstat, never follows symlinks)
- *   - SHA-256 for files <= 128 MiB, marks larger ones "big"
+ *   - SHA-256 for files <= 1 GiB; above that an edges hash (first + last
+ *     16 MiB) marked big/edges, so no file is left without a fingerprint
+ *   - hashes watched config files from config_paths= (flagged config)
  *   - diffs against baseline.json (path key; changed if size/mtime/sha differ)
- *   - flags added/changed entries (elf, script, autoload-path, known-bad/good)
+ *   - flags added/changed entries (elf, script, autoload-path, config,
+ *     known-bad/good)
  *   - writes report.json and keeps the latest report in memory
  *
- * v0.2 adds: first-run seed of rules/known_good.txt + known_bad.txt from
- * embedded rule text (never overwriting user edits), the autoload audit
- * (pldmgr / OnionHEN / etaHEN) and trust-list status/reload endpoints.
+ * v0.3 adds: API key/session auth helpers, baseline digest, local trust
+ * lists, watch mode (stat-only periodic check), quarantine (move/restore/
+ * delete), an optional autoload gate, and a localhost port probe.
  *
  * The only files ever written are inside the data directory:
- *   guard.ini, baseline.json, report.json, rules/ text files, and .tmp
- *   rename siblings.
+ *   guard.ini, baseline.json, report.json, rules/ text files, quarantine/
+ *   and .tmp rename siblings. The only files ever moved out of a root are
+ *   moved *into* quarantine/ on an explicit request (or by the gate).
  */
 #define _GNU_SOURCE
 #include "guard.h"
 #include "sha256.h"
 
 #include <ctype.h>
+#include <arpa/inet.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <netinet/in.h>
 #include <pthread.h>
+#include <sys/select.h>
+#include <sys/socket.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -42,7 +50,9 @@
 
 #define GUARD_MAX_ROOTS        16
 #define GUARD_MAX_DEPTH        32
-#define GUARD_MAX_HASH_BYTES   (128ULL * 1024ULL * 1024ULL)
+#define GUARD_MAX_HASH_BYTES   (1024ULL * 1024ULL * 1024ULL)
+#define GUARD_EDGE_BYTES       (16ULL * 1024ULL * 1024ULL)
+#define GUARD_MAX_CONFIGS      32
 #define GUARD_REPORT_LIST_MAX  2000
 #define GUARD_REPORT_SUSP_MAX  1000
 #define GUARD_MAX_RULES        200000
@@ -52,6 +62,14 @@
 #define GUARD_AUTOLOAD_MAX     (1024u * 1024u)
 
 #define DEFAULT_ROOTS "/data/homebrew,/data/OnionHEN/payloads,/data/etaHEN/payloads,/data/pldmgr/payloads"
+#define DEFAULT_CONFIG_PATHS \
+    "/data/pldmgr/autoload.txt,/data/pldmgr/pldmgr_config.txt," \
+    "/data/ps5_tailscale/ps5ts.conf,/data/shadowmount/config.ini," \
+    "/data/shadowmount/manual.lst,/data/OnionHEN/config.ini," \
+    "/data/etaHEN/config-multifw-experimental.ini,/data/nanodns/nanodns.ini"
+#define DEFAULT_PORTS_EXPECTED \
+    "5920,5921,5922,7860,8080,8081,8084,8888,9021"
+#define GUARD_QUARANTINE_MAX   4096
 
 #ifndef O_NOFOLLOW
 #define O_NOFOLLOW 0
@@ -63,7 +81,8 @@
 #define GF_AUTOLOAD    0x04
 #define GF_KNOWN_BAD   0x08
 #define GF_KNOWN_GOOD  0x10
-#define GF_SUSPICIOUS  (GF_ELF | GF_SCRIPT | GF_AUTOLOAD | GF_KNOWN_BAD)
+#define GF_CONFIG      0x20
+#define GF_SUSPICIOUS  (GF_ELF | GF_SCRIPT | GF_AUTOLOAD | GF_KNOWN_BAD | GF_CONFIG)
 
 /* Rule seeds embedded by the Makefile (xxd -i over the rules/ text files). */
 extern unsigned char GUARD_RULES_KNOWN_GOOD[];
@@ -75,8 +94,10 @@ typedef struct {
     char    *path;
     uint64_t size;
     int64_t  mtime;
-    char     sha[65];      /* "" when big */
-    int      big;
+    char     sha[65];      /* "" only when unreadable */
+    int      big;          /* > 1 GiB: sha is an edges hash */
+    int      edges;        /* sha = SHA-256(first16MiB + last16MiB) */
+    int      cfg;          /* watched config file (not under a root) */
     int      elf;          /* content starts with 0x7f ELF */
 } guard_file;
 
@@ -114,15 +135,46 @@ typedef struct {
     char     roots_csv[GUARD_MAX_PATH];
     char     roots[GUARD_MAX_ROOTS][GUARD_MAX_PATH];
     int      nroots;
+    char     config_csv[GUARD_MAX_PATH];
+    char     configs[GUARD_MAX_CONFIGS][GUARD_MAX_PATH];
+    int      nconfigs;
     char     bind[64];
     int      autoscan_enabled;
     int      autoscan_delay_ms;
     int64_t  enabled_time;
 
+    char     api_key[68];
+    char     session_token[68];
+    int      auth_required;
+    int      no_auth;
+
+    char     watch_interval_env[12];
+    int      watch_enabled;
+    int      watch_interval_s;
+    int64_t  watch_last_ms;
+    int64_t  watch_last_epoch;
+    char     watch_last_digest[65];
+    int      watch_last_result;   /* 0 never, 1 clean, 2 changed */
+    int64_t  watch_last_changed;
+    uint64_t watch_triggers;
+    int64_t  watch_trigger_ms;
+
+    int      gate_enabled;
+
+    uint64_t alert_seq;
+    int64_t  alert_epoch;
+    char     alert_kind[24];
+    int64_t  alert_count;
+
+    char     ports_expected_csv[GUARD_MAX_PATH];
+    int      ports_expected[64];
+    int      nports_expected;
+
     guard_list baseline;
     int        has_baseline;
     char       baseline_time[64];
     int64_t    baseline_epoch;
+    char       baseline_sha256[65];
 
     guard_list last_files;     /* latest completed scan (this run) */
     int        has_scan;
@@ -145,6 +197,8 @@ typedef struct {
     uint64_t   last_bytes_hashed;
     char       last_state[16];   /* never | running | done | error */
     char       last_error[256];
+    char       scan_origin[16];  /* manual | boot | watch | gate */
+    uint64_t   q_seq;
 } guard_state;
 
 static guard_state G;
@@ -244,6 +298,74 @@ static void trim_inplace(char *s)
     while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t' ||
                      s[n - 1] == '\r' || s[n - 1] == '\n'))
         s[--n] = '\0';
+}
+
+/* ---- random + digest helpers ----------------------------------------- */
+
+static int hex_nib(int c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static void sha256_buf_hex(const void *data, size_t len, char out[65])
+{
+    sha256_ctx ctx;
+    uint8_t    h[32];
+
+    sha256_init(&ctx);
+    if (len)
+        sha256_update(&ctx, (const uint8_t *)data, len);
+    sha256_final(&ctx, h);
+    sha256_hex(h, out);
+}
+
+static void random_hex(char *out, size_t nbytes)
+{
+    uint8_t buf[32];
+    size_t  i;
+    int     fd;
+
+    if (nbytes > sizeof(buf))
+        nbytes = sizeof(buf);
+    fd = open("/dev/urandom", O_RDONLY);
+    if (fd >= 0) {
+        size_t got = 0;
+
+        while (got < nbytes) {
+            ssize_t n = read(fd, buf + got, nbytes - got);
+
+            if (n <= 0) {
+                if (n < 0 && errno == EINTR)
+                    continue;
+                break;
+            }
+            got += (size_t)n;
+        }
+        close(fd);
+        if (got == nbytes) {
+            for (i = 0; i < nbytes; i++)
+                sprintf(out + i * 2, "%02x", buf[i]);
+            out[nbytes * 2] = '\0';
+            return;
+        }
+    }
+    {
+        static const char hx[] = "0123456789abcdef";
+        uint64_t x = (uint64_t)time(NULL) ^ ((uint64_t)getpid() << 16) ^
+                     (uint64_t)mono_ms();
+
+        for (i = 0; i < nbytes; i++) {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            out[i * 2] = hx[(x >> 4) & 15];
+            out[i * 2 + 1] = hx[x & 15];
+        }
+        out[nbytes * 2] = '\0';
+    }
 }
 
 /* Create every component of `path` (absolute or relative). */
@@ -489,9 +611,81 @@ static void ini_load(const char *path)
             long long v = strtoll(val, NULL, 10);
             if (v > 0)
                 G.enabled_time = (int64_t)v;
+        } else if (strcmp(p, "api_key") == 0) {
+            if (*val)
+                copy_str(G.api_key, sizeof(G.api_key), val);
+        } else if (strcmp(p, "auth") == 0) {
+            G.auth_required = atoi(val) != 0;
+        } else if (strcmp(p, "config_paths") == 0) {
+            copy_str(G.config_csv, sizeof(G.config_csv), val);
+        } else if (strcmp(p, "watch") == 0) {
+            G.watch_enabled = atoi(val) != 0;
+        } else if (strcmp(p, "watch_interval") == 0) {
+            int v = atoi(val);
+            if (v > 0 && v < 86400)
+                G.watch_interval_s = v;
+        } else if (strcmp(p, "gate") == 0) {
+            G.gate_enabled = atoi(val) != 0;
+        } else if (strcmp(p, "ports_expected") == 0) {
+            copy_str(G.ports_expected_csv, sizeof(G.ports_expected_csv), val);
         }
     }
     fclose(f);
+}
+
+/* Set one `key=value` line in guard.ini, keeping every other line. */
+static int ini_set_key(const char *key, const char *value, char *err,
+                       size_t errsz)
+{
+    char  path[GUARD_MAX_PATH + 32];
+    char *old;
+    size_t oldlen = 0;
+    jbuf   out;
+    const char *p;
+    size_t klen;
+    int    rc;
+
+    snprintf(path, sizeof(path), "%s/guard.ini", G.data_dir);
+    old = read_file_all(path, GUARD_INI_MAX, &oldlen);
+    klen = strlen(key);
+    jb_init(&out);
+    if (old) {
+        p = old;
+        while (*p) {
+            const char *nl = strchr(p, '\n');
+            size_t      len = nl ? (size_t)(nl - p + 1) : strlen(p);
+            const char *q = p, *le = p + len;
+            int         skip = 0;
+
+            while (q < le && (*q == ' ' || *q == '\t'))
+                q++;
+            if ((size_t)(le - q) > klen && strncmp(q, key, klen) == 0) {
+                const char *r = q + klen;
+
+                while (r < le && (*r == ' ' || *r == '\t'))
+                    r++;
+                if (r < le && *r == '=')
+                    skip = 1;
+            }
+            if (!skip)
+                jb_append(&out, p, len);
+            p += len;
+        }
+        if (out.len > 0 && out.data[out.len - 1] != '\n')
+            jb_putc(&out, '\n');
+    }
+    jb_printf(&out, "%s=%s\n", key, value ? value : "");
+    free(old);
+    if (out.oom) {
+        jb_free(&out);
+        set_err(err, errsz, "out of memory");
+        return -1;
+    }
+    rc = write_file_atomic(path, out.data, out.len, err, errsz);
+    jb_free(&out);
+    if (rc == 0)
+        chmod(path, 0600);
+    return rc;
 }
 
 /* Write enabled/enabled_time into guard.ini, preserving every other line
@@ -563,15 +757,18 @@ static int ini_save_enabled(int enabled, int64_t when, char *err, size_t errsz)
 static void ini_create_default(void)
 {
     char  path[GUARD_MAX_PATH + 32];
-    char  body[GUARD_MAX_PATH + 128];
+    char  body[GUARD_MAX_PATH * 2 + 256];
     char  err[256];
     int   n;
 
     snprintf(path, sizeof(path), "%s/guard.ini", G.data_dir);
     if (access(path, F_OK) == 0)
         return;
-    n = snprintf(body, sizeof(body), "enabled=%d\nport=%d\nroots=%s\n",
-                 G.enabled, G.port_base, G.roots_csv);
+    n = snprintf(body, sizeof(body),
+                 "enabled=%d\nport=%d\nroots=%s\nconfig_paths=%s\n"
+                 "ports_expected=%s\nwatch=0\ngate=0\nauth=1\n",
+                 G.enabled, G.port_base, G.roots_csv, G.config_csv,
+                 G.ports_expected_csv);
     if (n <= 0 || (size_t)n >= sizeof(body))
         return;
     if (write_file_atomic(path, body, (size_t)n, err, sizeof(err)) != 0)
@@ -592,6 +789,54 @@ static void split_roots(void)
             continue;
         copy_str(G.roots[G.nroots], GUARD_MAX_PATH, p);
         G.nroots++;
+    }
+}
+
+static void split_configs(void)
+{
+    char  tmp[GUARD_MAX_PATH];
+    char *save = NULL, *p;
+
+    G.nconfigs = 0;
+    copy_str(tmp, sizeof(tmp), G.config_csv);
+    for (p = strtok_r(tmp, ",", &save); p && G.nconfigs < GUARD_MAX_CONFIGS;
+         p = strtok_r(NULL, ",", &save)) {
+        trim_inplace(p);
+        if (!*p)
+            continue;
+        copy_str(G.configs[G.nconfigs], GUARD_MAX_PATH, p);
+        G.nconfigs++;
+    }
+}
+
+static int parse_port_num(const char *s)
+{
+    char *end = NULL;
+    long  v;
+
+    if (!s || !*s)
+        return -1;
+    v = strtol(s, &end, 10);
+    if (!end || *end != '\0' || v <= 0 || v >= 65536)
+        return -1;
+    return (int)v;
+}
+
+static void split_ports_expected(void)
+{
+    char  tmp[GUARD_MAX_PATH];
+    char *save = NULL, *p;
+
+    G.nports_expected = 0;
+    copy_str(tmp, sizeof(tmp), G.ports_expected_csv);
+    for (p = strtok_r(tmp, ",", &save); p && G.nports_expected < 64;
+         p = strtok_r(NULL, ",", &save)) {
+        int v;
+
+        trim_inplace(p);
+        v = parse_port_num(p);
+        if (v > 0)
+            G.ports_expected[G.nports_expected++] = v;
     }
 }
 
@@ -855,6 +1100,18 @@ static int baseline_parse(const char *buf, size_t len, guard_list *out,
                             if (js_int(&s, &v) != 0)
                                 return -1;
                             f.big = v != 0;
+                        } else if (strcmp(fkey, "edges") == 0) {
+                            int64_t v;
+
+                            if (js_int(&s, &v) != 0)
+                                return -1;
+                            f.edges = v != 0;
+                        } else if (strcmp(fkey, "cfg") == 0) {
+                            int64_t v;
+
+                            if (js_int(&s, &v) != 0)
+                                return -1;
+                            f.cfg = v != 0;
                         } else if (strcmp(fkey, "elf") == 0) {
                             int64_t v;
 
@@ -928,12 +1185,14 @@ static void baseline_load(void)
     if (!buf)
         return;
     memset(&list, 0, sizeof(list));
+    G.baseline_sha256[0] = '\0';
     if (baseline_parse(buf, len, &list, tstr, sizeof(tstr), &ep) != 0) {
         printf("ps5-guard: baseline.json is corrupt; ignoring it\n");
         glist_free(&list);
         free(buf);
         return;
     }
+    sha256_buf_hex(buf, len, G.baseline_sha256);
     free(buf);
     glist_sort(&list);
     G.baseline = list;
@@ -1052,13 +1311,13 @@ static int ruleset_add(ruleset *r, const char sha[65])
     return 0;
 }
 
-static void rules_load(ruleset *r, const char *path)
+/* Append hashes from `path` to the ruleset (no reset, no sort). */
+static void rules_load_file(ruleset *r, const char *path)
 {
     FILE *f;
     char  line[512];
     size_t i;
 
-    memset(r, 0, sizeof(*r));
     f = fopen(path, "r");
     if (!f)
         return;
@@ -1084,6 +1343,12 @@ static void rules_load(ruleset *r, const char *path)
             ruleset_add(r, tok);
     }
     fclose(f);
+}
+
+static void rules_finish(ruleset *r)
+{
+    size_t i;
+
     if (r->n > 1) {
         size_t w = 1;
 
@@ -1096,6 +1361,32 @@ static void rules_load(ruleset *r, const char *path)
         }
         r->n = w;
     }
+}
+
+static void rules_load(ruleset *r, const char *path)
+{
+    memset(r, 0, sizeof(*r));
+    rules_load_file(r, path);
+    rules_finish(r);
+}
+
+/* Official lists + local additions (rules/local_good.txt, local_bad.txt). */
+static void trust_rules_load(ruleset *good, ruleset *bad)
+{
+    char path[GUARD_MAX_PATH + 64];
+
+    memset(good, 0, sizeof(*good));
+    memset(bad, 0, sizeof(*bad));
+    snprintf(path, sizeof(path), "%s/rules/known_good.txt", G.data_dir);
+    rules_load_file(good, path);
+    snprintf(path, sizeof(path), "%s/rules/local_good.txt", G.data_dir);
+    rules_load_file(good, path);
+    rules_finish(good);
+    snprintf(path, sizeof(path), "%s/rules/known_bad.txt", G.data_dir);
+    rules_load_file(bad, path);
+    snprintf(path, sizeof(path), "%s/rules/local_bad.txt", G.data_dir);
+    rules_load_file(bad, path);
+    rules_finish(bad);
 }
 
 static void ruleset_free(ruleset *r)
@@ -1157,6 +1448,8 @@ static int compute_flags(const guard_file *f, const ruleset *bad,
         ends_with_ci(path, ".auto_start") || contains_ci(path, "OnionHEN") ||
         contains_ci(path, "etaHEN") || contains_ci(path, "pldmgr"))
         fl |= GF_AUTOLOAD;
+    if (f->cfg)
+        fl |= GF_CONFIG;
     if (f->sha[0]) {
         if (ruleset_has(bad, f->sha))
             fl |= GF_KNOWN_BAD;
@@ -1210,6 +1503,7 @@ static void emit_flags(jbuf *b, int flags)
     EMIT_FLAG(GF_ELF, "elf");
     EMIT_FLAG(GF_SCRIPT, "script");
     EMIT_FLAG(GF_AUTOLOAD, "autoload-path");
+    EMIT_FLAG(GF_CONFIG, "config");
     EMIT_FLAG(GF_KNOWN_BAD, "known-bad");
     EMIT_FLAG(GF_KNOWN_GOOD, "known-good");
 #undef EMIT_FLAG
@@ -1223,6 +1517,7 @@ typedef struct {
     uint64_t size;
     char     sha[65];
     int      elf;
+    int      edges;
     int      flags;      /* rules flags only: GF_KNOWN_BAD / GF_KNOWN_GOOD */
 } al_file;
 
@@ -1250,7 +1545,7 @@ static void al_list_free(al_list *l)
 }
 
 static int al_list_push(al_list *l, const char *name, uint64_t size,
-                        const char *sha, int elf, int flags)
+                        const char *sha, int elf, int edges, int flags)
 {
     if (l->n == l->cap) {
         size_t   nc = l->cap ? l->cap * 2 : 16;
@@ -1268,42 +1563,45 @@ static int al_list_push(al_list *l, const char *name, uint64_t size,
     l->v[l->n].size = size;
     copy_str(l->v[l->n].sha, sizeof(l->v[l->n].sha), sha);
     l->v[l->n].elf = elf;
+    l->v[l->n].edges = edges;
     l->v[l->n].flags = flags;
     l->n++;
     return 0;
 }
 
-/* Hash a regular file (<= 128 MiB, magic always read). sha "" when bigger.
- * Returns 0 when the file could be read. */
-static int hash_meta(const char *path, uint64_t size, char sha[65],
-                     int *is_elf)
+/* Shared hash routine: full SHA-256 up to GUARD_MAX_HASH_BYTES, otherwise an
+ * edges hash = SHA-256(first 16 MiB || last 16 MiB) with *edges set. Reads
+ * the first 4 bytes for ELF detection and counts the bytes it read. */
+static int hash_fd(int fd, uint64_t size, char sha[65], int *is_elf, int *big,
+                   int *edges, uint64_t *counted)
 {
-    int        fd;
-    uint8_t    magic[4];
-    size_t     mlen = 0;
     sha256_ctx ctx;
     uint8_t    h[32];
+    uint8_t    magic[4] = {0, 0, 0, 0};
+    size_t     mlen = 0;
     ssize_t    n;
     int        err = 0;
+    int        ed = size > GUARD_MAX_HASH_BYTES;
+    uint64_t   total = 0, remain;
 
-    if (sha)
-        sha[0] = '\0';
-    if (is_elf)
-        *is_elf = 0;
-    fd = open(path, O_RDONLY | O_NOFOLLOW);
-    if (fd < 0)
-        return -1;
-    if (size > GUARD_MAX_HASH_BYTES) {
-        n = read(fd, magic, sizeof(magic));
-        close(fd);
-        if (n == 4 && magic[0] == 0x7f && magic[1] == 'E' &&
-            magic[2] == 'L' && magic[3] == 'F' && is_elf)
-            *is_elf = 1;
-        return 0;
-    }
     pthread_mutex_lock(&HASH_MU);
     sha256_init(&ctx);
-    while ((n = read(fd, HASH_BUF, sizeof(HASH_BUF))) > 0) {
+    if (lseek(fd, 0, SEEK_SET) != 0)
+        err = 1;
+
+    remain = ed ? GUARD_EDGE_BYTES : size;
+    while (!err && remain > 0) {
+        size_t want = remain < sizeof(HASH_BUF) ? (size_t)remain : sizeof(HASH_BUF);
+
+        n = read(fd, HASH_BUF, want);
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            err = 1;
+            break;
+        }
+        if (n == 0)
+            break;
         if (mlen < 4) {
             size_t take = (size_t)n < 4 - mlen ? (size_t)n : 4 - mlen;
 
@@ -1311,20 +1609,69 @@ static int hash_meta(const char *path, uint64_t size, char sha[65],
             mlen += take;
         }
         sha256_update(&ctx, HASH_BUF, (size_t)n);
+        total += (uint64_t)n;
+        remain -= (uint64_t)n;
     }
-    if (n < 0)
-        err = 1;
+
+    if (!err && ed) {
+        off_t off = (off_t)(size - GUARD_EDGE_BYTES);
+
+        if (lseek(fd, off, SEEK_SET) != off)
+            err = 1;
+        remain = GUARD_EDGE_BYTES;
+        while (!err && remain > 0) {
+            size_t want = remain < sizeof(HASH_BUF) ? (size_t)remain : sizeof(HASH_BUF);
+
+            n = read(fd, HASH_BUF, want);
+            if (n < 0) {
+                if (errno == EINTR)
+                    continue;
+                err = 1;
+                break;
+            }
+            if (n == 0)
+                break;
+            sha256_update(&ctx, HASH_BUF, (size_t)n);
+            total += (uint64_t)n;
+            remain -= (uint64_t)n;
+        }
+    }
     pthread_mutex_unlock(&HASH_MU);
-    close(fd);
     if (err)
         return -1;
     sha256_final(&ctx, h);
     if (sha)
         sha256_hex(h, sha);
-    if (is_elf && mlen == 4 && magic[0] == 0x7f && magic[1] == 'E' &&
-        magic[2] == 'L' && magic[3] == 'F')
-        *is_elf = 1;
+    if (is_elf)
+        *is_elf = (mlen == 4 && magic[0] == 0x7f && magic[1] == 'E' &&
+                   magic[2] == 'L' && magic[3] == 'F');
+    if (big)
+        *big = ed;
+    if (edges)
+        *edges = ed;
+    if (counted)
+        *counted = total;
     return 0;
+}
+
+/* Hash a regular file for the autoload audit (magic always read). */
+static int hash_meta(const char *path, uint64_t size, char sha[65],
+                     int *is_elf, int *edges)
+{
+    int fd, rc;
+
+    if (sha)
+        sha[0] = '\0';
+    if (is_elf)
+        *is_elf = 0;
+    if (edges)
+        *edges = 0;
+    fd = open(path, O_RDONLY | O_NOFOLLOW);
+    if (fd < 0)
+        return -1;
+    rc = hash_fd(fd, size, sha, is_elf, NULL, edges, NULL);
+    close(fd);
+    return rc;
 }
 
 static int al_rules_flags(const ruleset *bad, const ruleset *good,
@@ -1414,13 +1761,13 @@ static void al_collect_dir(const char *root, const char *rel, int depth,
         {
             uint64_t size = st.st_size > 0 ? (uint64_t)st.st_size : 0;
             char     sha[65] = "";
-            int      elf = 0;
+            int      elf = 0, edges = 0;
 
-            if (hash_meta(full, size, sha, &elf) != 0)
+            if (hash_meta(full, size, sha, &elf, &edges) != 0)
                 continue;
             if (!elf && (has_ext(name, "elf") || has_ext(name, "bin")))
                 elf = 1;
-            al_list_push(out, name, size, sha, elf,
+            al_list_push(out, name, size, sha, elf, edges,
                          al_rules_flags(bad, good, sha));
         }
     }
@@ -1434,7 +1781,8 @@ static void al_emit_file(jbuf *b, const al_file *f)
     jb_printf(b, ",\"size\":%llu,\"sha256\":",
               (unsigned long long)f->size);
     jb_str(b, f->sha);
-    jb_printf(b, ",\"elf\":%s,\"flags\":", f->elf ? "true" : "false");
+    jb_printf(b, ",\"elf\":%s,\"edges\":%s,\"flags\":",
+              f->elf ? "true" : "false", f->edges ? "true" : "false");
     emit_flags(b, f->flags);
     jb_putc(b, '}');
 }
@@ -1588,10 +1936,9 @@ int guard_autoload_json(jbuf *b)
     char   *buf;
     int64_t now = (int64_t)time(NULL);
 
-    snprintf(pbad, sizeof(pbad), "%s/rules/known_bad.txt", G.data_dir);
-    snprintf(pgood, sizeof(pgood), "%s/rules/known_good.txt", G.data_dir);
-    rules_load(&bad, pbad);
-    rules_load(&good, pgood);
+    (void)pgood;
+    (void)pbad;
+    trust_rules_load(&good, &bad);
 
     pldmgr_meta(&meta_enabled, meta_delay, sizeof(meta_delay));
     fmt_local(now, tstr, sizeof(tstr));
@@ -1675,38 +2022,61 @@ int guard_autoload_json(jbuf *b)
 
 /* ---- trust lists status ----------------------------------------------- */
 
+static void emit_rule_file(jbuf *b, const char *path)
+{
+    struct stat st;
+    char        tstr[64];
+
+    if (stat(path, &st) != 0) {
+        jb_puts(b, "null");
+        return;
+    }
+    fmt_local((int64_t)st.st_mtime, tstr, sizeof(tstr));
+    jb_puts(b, "{\"exists\":true,\"updated\":");
+    jb_str(b, tstr);
+    jb_printf(b, ",\"updated_epoch\":%lld}", (long long)st.st_mtime);
+}
+
 int guard_rules_json(jbuf *b)
 {
     char     pgood[GUARD_MAX_PATH + 48];
     char     pbad[GUARD_MAX_PATH + 48];
+    char     lgood[GUARD_MAX_PATH + 48];
+    char     lbad[GUARD_MAX_PATH + 48];
     char     ug[64] = "", ub[64] = "", uu[64] = "";
-    ruleset  good, bad;
-    struct stat sg, sb;
-    int      hg, hb;
-    int64_t  tg = 0, tb = 0, tu;
+    ruleset  good, bad, lgo, lbd;
+    struct stat sg, sb, slg, slb;
+    int      hg, hb, hlg, hlb;
+    int64_t  tg = 0, tb = 0, tlg = 0, tlb = 0, tu;
 
+    pthread_mutex_lock(&MU);
     snprintf(pgood, sizeof(pgood), "%s/rules/known_good.txt", G.data_dir);
     snprintf(pbad, sizeof(pbad), "%s/rules/known_bad.txt", G.data_dir);
-    rules_load(&good, pgood);
-    rules_load(&bad, pbad);
+    snprintf(lgood, sizeof(lgood), "%s/rules/local_good.txt", G.data_dir);
+    snprintf(lbad, sizeof(lbad), "%s/rules/local_bad.txt", G.data_dir);
+    trust_rules_load(&good, &bad);
+    rules_load(&lgo, lgood);
+    rules_load(&lbd, lbad);
+    pthread_mutex_unlock(&MU);
 
     hg = stat(pgood, &sg) == 0;
     hb = stat(pbad, &sb) == 0;
-    if (hg) {
-        tg = (int64_t)sg.st_mtime;
-        fmt_local(tg, ug, sizeof(ug));
-    }
-    if (hb) {
-        tb = (int64_t)sb.st_mtime;
-        fmt_local(tb, ub, sizeof(ub));
-    }
-    tu = tg > tb ? tg : tb;
+    hlg = stat(lgood, &slg) == 0;
+    hlb = stat(lbad, &slb) == 0;
+    if (hg) { tg = (int64_t)sg.st_mtime; fmt_local(tg, ug, sizeof(ug)); }
+    if (hb) { tb = (int64_t)sb.st_mtime; fmt_local(tb, ub, sizeof(ub)); }
+    if (hlg) tlg = (int64_t)slg.st_mtime;
+    if (hlb) tlb = (int64_t)slb.st_mtime;
+    tu = tg;
+    if (tb > tu) tu = tb;
+    if (tlg > tu) tu = tlg;
+    if (tlb > tu) tu = tlb;
     if (tu > 0)
         fmt_local(tu, uu, sizeof(uu));
 
     jb_puts(b, "{\"ok\":true");
-    jb_printf(b, ",\"known_good\":%zu,\"known_bad\":%zu",
-              good.n, bad.n);
+    jb_printf(b, ",\"known_good\":%zu,\"known_bad\":%zu", good.n, bad.n);
+    jb_printf(b, ",\"local_good\":%zu,\"local_bad\":%zu", lgo.n, lbd.n);
     jb_puts(b, ",\"updated\":");
     jb_str(b, uu);
     jb_printf(b, ",\"updated_epoch\":%lld", (long long)tu);
@@ -1714,27 +2084,133 @@ int guard_rules_json(jbuf *b)
     jb_str(b, pgood);
     jb_puts(b, ",\"known_bad\":");
     jb_str(b, pbad);
+    jb_puts(b, ",\"local_good\":");
+    jb_str(b, lgood);
+    jb_puts(b, ",\"local_bad\":");
+    jb_str(b, lbad);
     jb_puts(b, "},\"files\":{\"known_good\":");
-    if (hg) {
-        jb_puts(b, "{\"exists\":true,\"updated\":");
-        jb_str(b, ug);
-        jb_printf(b, ",\"updated_epoch\":%lld}", (long long)tg);
-    } else {
-        jb_puts(b, "null");
-    }
+    emit_rule_file(b, pgood);
     jb_puts(b, ",\"known_bad\":");
-    if (hb) {
-        jb_puts(b, "{\"exists\":true,\"updated\":");
-        jb_str(b, ub);
-        jb_printf(b, ",\"updated_epoch\":%lld}", (long long)tb);
-    } else {
-        jb_puts(b, "null");
-    }
+    emit_rule_file(b, pbad);
+    jb_puts(b, ",\"local_good\":");
+    emit_rule_file(b, lgood);
+    jb_puts(b, ",\"local_bad\":");
+    emit_rule_file(b, lbad);
     jb_puts(b, "}}");
 
     ruleset_free(&good);
     ruleset_free(&bad);
+    ruleset_free(&lgo);
+    ruleset_free(&lbd);
     return b->oom ? -1 : 0;
+}
+
+/* ---- local trust accept ----------------------------------------------- */
+
+int guard_trust_add(const char *sha, const char *verdict, const char *name,
+                    int *added, char *err, size_t errsz)
+{
+    char   low[65];
+    char   path[GUARD_MAX_PATH + 48];
+    char   safe[120];
+    char  *old = NULL;
+    size_t oldlen = 0, i, k;
+    int    is_good;
+    jbuf   out;
+    int    rc;
+
+    if (!sha || strlen(sha) != 64) {
+        set_err(err, errsz, "sha256 must be 64 hex chars");
+        return -1;
+    }
+    for (i = 0; i < 64; i++) {
+        int d = hex_nib((unsigned char)sha[i]);
+
+        if (d < 0) {
+            set_err(err, errsz, "sha256 must be 64 hex chars");
+            return -1;
+        }
+        low[i] = "0123456789abcdef"[d];
+    }
+    low[64] = '\0';
+    is_good = !verdict || strcmp(verdict, "bad") != 0;   /* default: good */
+    snprintf(path, sizeof(path), "%s/rules/%s.txt", G.data_dir,
+             is_good ? "local_good" : "local_bad");
+
+    /* Sanitize the label: one line, printable, short. */
+    k = 0;
+    if (name) {
+        for (i = 0; name[i] && k < sizeof(safe) - 1; i++) {
+            unsigned char c = (unsigned char)name[i];
+
+            if (c == '\n' || c == '\r' || c == '\t')
+                c = ' ';
+            if (c < 0x20 || c == 0x7f)
+                continue;
+            safe[k++] = (char)c;
+        }
+    }
+    while (k > 0 && safe[k - 1] == ' ')
+        k--;
+    if (k == 0) {
+        snprintf(safe, sizeof(safe), "local");
+        k = strlen(safe);
+    }
+    safe[k] = '\0';
+
+    pthread_mutex_lock(&MU);
+    old = read_file_all(path, 4u * 1024u * 1024u, &oldlen);
+    if (old) {
+        const char *p = old;
+        int         found = 0;
+
+        while (*p && !found) {
+            const char *nl = strchr(p, '\n');
+            size_t      len = nl ? (size_t)(nl - p) : strlen(p);
+
+            for (i = 0; i < len && isspace((unsigned char)p[i]); i++)
+                ;
+            if (i < len && p[i] != '#' && len - i >= 64 &&
+                strncasecmp(p + i, low, 64) == 0 &&
+                (i + 64 == len || isspace((unsigned char)p[i + 64])))
+                found = 1;
+            if (!nl)
+                break;
+            p = nl + 1;
+        }
+        if (found) {
+            free(old);
+            pthread_mutex_unlock(&MU);
+            if (added)
+                *added = 0;
+            return 0;
+        }
+    }
+
+    jb_init(&out);
+    if (old && oldlen) {
+        jb_append(&out, old, oldlen);
+        if (oldlen && old[oldlen - 1] != '\n')
+            jb_putc(&out, '\n');
+    }
+    jb_printf(&out, "%s  %s\n", low, safe);
+    free(old);
+    if (out.oom) {
+        jb_free(&out);
+        pthread_mutex_unlock(&MU);
+        set_err(err, errsz, "out of memory");
+        return -1;
+    }
+    rc = write_file_atomic(path, out.data, out.len, err, errsz);
+    jb_free(&out);
+    if (rc == 0) {
+        chmod(path, 0644);
+        guard_log("trust add: %s -> %s", low, is_good ? "local_good" : "local_bad");
+    }
+    pthread_mutex_unlock(&MU);
+    if (rc == 0 && added)
+        *added = 1;
+    return rc;
 }
 
 static void emit_entry(jbuf *b, const ref_entry *e)
@@ -1748,6 +2224,7 @@ static void emit_entry(jbuf *b, const ref_entry *e)
     jb_puts(b, ",\"sha256\":");
     jb_str(b, f->sha);
     jb_printf(b, ",\"big\":%s", f->big ? "true" : "false");
+    jb_printf(b, ",\"edges\":%s", f->edges ? "true" : "false");
     jb_puts(b, ",\"change\":");
     jb_str(b, e->change);
     if (e->prev) {
@@ -1780,10 +2257,11 @@ static void emit_list(jbuf *b, const char *name, const rlist *l, size_t cap)
 static int severity(int flags)
 {
     if (flags & GF_KNOWN_BAD) return 0;
-    if (flags & GF_AUTOLOAD)  return 1;
-    if (flags & GF_ELF)       return 2;
-    if (flags & GF_SCRIPT)    return 3;
-    return 4;
+    if (flags & GF_CONFIG)    return 1;
+    if (flags & GF_AUTOLOAD)  return 2;
+    if (flags & GF_ELF)       return 3;
+    if (flags & GF_SCRIPT)    return 4;
+    return 5;
 }
 
 static int cmp_susp(const void *a, const void *b)
@@ -1826,65 +2304,101 @@ static void progress_bytes(uint64_t n)
     pthread_mutex_unlock(&MU);
 }
 
+/* ---- quarantine hook (implemented below) ----------------------------- */
+static int quarantine_move_internal(const char *path, const char *reason,
+                                    const char *sha, char *id_out,
+                                    size_t idsz, char *err, size_t errsz);
+
+/* Insert path-sorted lists: drop consecutive duplicate paths. */
+static void glist_dedupe(guard_list *l)
+{
+    size_t i, w = 0;
+
+    for (i = 0; i < l->n; i++) {
+        if (w > 0 && strcmp(l->v[w - 1].path, l->v[i].path) == 0) {
+            free(l->v[i].path);
+            continue;
+        }
+        if (w != i)
+            l->v[w] = l->v[i];
+        w++;
+    }
+    l->n = w;
+}
+
+static int glist_contains_path(const guard_list *l, const char *path)
+{
+    size_t i;
+
+    for (i = 0; i < l->n; i++)
+        if (strcmp(l->v[i].path, path) == 0)
+            return 1;
+    return 0;
+}
+
+static const guard_file *glist_find(const guard_list *l, const char *path)
+{
+    size_t lo = 0, hi = l->n;
+
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        int    c = strcmp(l->v[mid].path, path);
+
+        if (c == 0)
+            return &l->v[mid];
+        if (c < 0)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return NULL;
+}
+
+/* Digest of a path-sorted list's metadata (path|size|mtime), used to
+ * remember the tree state that already triggered a watch scan. */
+static void list_meta_digest(const guard_list *l, char out[65])
+{
+    sha256_ctx ctx;
+    uint8_t    h[32];
+    char       line[GUARD_MAX_PATH + 96];
+    size_t     i;
+    int        n;
+
+    sha256_init(&ctx);
+    for (i = 0; i < l->n; i++) {
+        n = snprintf(line, sizeof(line), "%s|%llu|%lld\n",
+                     l->v[i].path ? l->v[i].path : "",
+                     (unsigned long long)l->v[i].size,
+                     (long long)l->v[i].mtime);
+        if (n > 0)
+            sha256_update(&ctx, (const uint8_t *)line,
+                          (size_t)n < sizeof(line) ? (size_t)n : sizeof(line) - 1);
+    }
+    sha256_final(&ctx, h);
+    sha256_hex(h, out);
+}
+
 static void walk_file(const char *path, const struct stat *st, guard_list *out)
 {
     guard_file f;
-    uint8_t    magic[4];
-    size_t     mlen = 0;
-    int        fd;
-    static uint8_t buf[64 * 1024]; /* scan runs one at a time: keep it off the stack */
-    sha256_ctx ctx;
-    ssize_t    n;
-    int        err = 0;
-    uint8_t    h[32];
+    int        fd, rc;
+    uint64_t   counted = 0;
 
     memset(&f, 0, sizeof(f));
-    memset(magic, 0, sizeof(magic));
     f.path = (char *)path;
     f.size = st->st_size > 0 ? (uint64_t)st->st_size : 0;
     f.mtime = (int64_t)st->st_mtime;
 
     progress_begin(path);
 
-    if (f.size > GUARD_MAX_HASH_BYTES) {
-        f.big = 1;
-        fd = open(path, O_RDONLY | O_NOFOLLOW);
-        if (fd >= 0) {
-            n = read(fd, magic, sizeof(magic));
-            close(fd);
-            if (n == 4 && magic[0] == 0x7f && magic[1] == 'E' &&
-                magic[2] == 'L' && magic[3] == 'F')
-                f.elf = 1;
-        }
-        if (glist_push(out, &f) != 0) { /* OOM: skip this entry */ }
-        return;
-    }
-
     fd = open(path, O_RDONLY | O_NOFOLLOW);
     if (fd < 0)
         return;
-    pthread_mutex_lock(&HASH_MU);
-    sha256_init(&ctx);
-    while ((n = read(fd, buf, sizeof(buf))) > 0) {
-        if (mlen < 4) {
-            size_t take = (size_t)n < 4 - mlen ? (size_t)n : 4 - mlen;
-
-            memcpy(magic + mlen, buf, take);
-            mlen += take;
-        }
-        sha256_update(&ctx, buf, (size_t)n);
-        progress_bytes((uint64_t)n);
-    }
-    if (n < 0)
-        err = 1;
-    pthread_mutex_unlock(&HASH_MU);
+    rc = hash_fd(fd, f.size, f.sha, &f.elf, &f.big, &f.edges, &counted);
     close(fd);
-    if (err)
+    progress_bytes(counted);
+    if (rc != 0)
         return;
-    sha256_final(&ctx, h);
-    sha256_hex(h, f.sha);
-    f.elf = (mlen == 4 && magic[0] == 0x7f && magic[1] == 'E' &&
-             magic[2] == 'L' && magic[3] == 'F');
     if (glist_push(out, &f) != 0) { /* OOM: skip this entry */ }
 }
 
@@ -1925,16 +2439,153 @@ static void walk_dir(const char *dir, int depth, guard_list *out)
     closedir(d);
 }
 
+/* Stat-only walk used by watch mode (no file reads). */
+static void walk_dir_meta(const char *dir, int depth, guard_list *out)
+{
+    DIR           *d;
+    struct dirent *de;
+
+    if (depth > GUARD_MAX_DEPTH)
+        return;
+    d = opendir(dir);
+    if (!d)
+        return;
+    while ((de = readdir(d)) != NULL) {
+        char        path[GUARD_MAX_PATH];
+        struct stat st;
+        int         n;
+        guard_file  f;
+
+        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0)
+            continue;
+        n = snprintf(path, sizeof(path), "%s/%s", dir, de->d_name);
+        if (n <= 0 || (size_t)n >= sizeof(path))
+            continue;
+        if (lstat(path, &st) != 0 || S_ISLNK(st.st_mode))
+            continue;
+        if (S_ISDIR(st.st_mode)) {
+            if (depth < GUARD_MAX_DEPTH)
+                walk_dir_meta(path, depth + 1, out);
+            continue;
+        }
+        if (!S_ISREG(st.st_mode))
+            continue;
+        memset(&f, 0, sizeof(f));
+        f.path = path;
+        f.size = st.st_size > 0 ? (uint64_t)st.st_size : 0;
+        f.mtime = (int64_t)st.st_mtime;
+        if (glist_push(out, &f) != 0) { /* OOM: skip */ }
+    }
+    closedir(d);
+}
+
+/* Add watched config files (config_paths=) to `out`. meta_only skips hashes. */
+static void collect_configs(guard_list *out, int meta_only)
+{
+    int i;
+
+    for (i = 0; i < G.nconfigs; i++) {
+        char        full[GUARD_MAX_PATH];
+        struct stat st;
+        guard_file  f;
+
+        sysroot_path(full, sizeof(full), G.configs[i]);
+        if (lstat(full, &st) != 0 || S_ISLNK(st.st_mode) || !S_ISREG(st.st_mode))
+            continue;
+        if (glist_contains_path(out, full))
+            continue;
+        memset(&f, 0, sizeof(f));
+        f.path = full;
+        f.size = st.st_size > 0 ? (uint64_t)st.st_size : 0;
+        f.mtime = (int64_t)st.st_mtime;
+        f.cfg = 1;
+        if (!meta_only) {
+            int      fd = open(full, O_RDONLY | O_NOFOLLOW), rc;
+            uint64_t counted = 0;
+
+            if (fd < 0)
+                continue;
+            rc = hash_fd(fd, f.size, f.sha, &f.elf, &f.big, &f.edges, &counted);
+            close(fd);
+            if (rc != 0)
+                continue;
+        }
+        if (glist_push(out, &f) != 0) { /* OOM: skip */ }
+    }
+}
+
+typedef struct {
+    char path[GUARD_MAX_PATH];
+    char sha[65];
+    char id[64];
+} gate_item;
+
+/* Optional autoload gate: move new/changed unverified ELF/script payloads in
+ * autoload paths into quarantine before the report is built. Requires a
+ * baseline (first run never modifies anything). Caller holds no MU. */
+static size_t gate_filter(guard_list *cur, const guard_list *base,
+                          int has_base, const ruleset *bad,
+                          const ruleset *good, gate_item *items, size_t max)
+{
+    size_t i = 0, n = 0;
+
+    if (!has_base)
+        return 0;
+    while (i < cur->n) {
+        guard_file      *f = &cur->v[i];
+        const guard_file *old;
+        int              fl;
+
+        if (f->cfg) {
+            i++;
+            continue;
+        }
+        fl = compute_flags(f, bad, good);
+        if (!(fl & GF_AUTOLOAD) || !(fl & (GF_ELF | GF_SCRIPT)) ||
+            (fl & GF_KNOWN_GOOD)) {
+            i++;
+            continue;
+        }
+        old = glist_find(base, f->path);
+        if (old && !file_changed(f, old)) {
+            i++;
+            continue;
+        }
+        {
+            char id[64] = "", err[200] = "";
+            int  rc = quarantine_move_internal(f->path, "gate", f->sha, id,
+                                               sizeof(id), err, sizeof(err));
+
+            guard_log("gate: %s -> %s (%s)", f->path,
+                      rc == 0 ? "quarantined" : "failed",
+                      rc == 0 ? id : err);
+            if (rc == 0 && n < max) {
+                snprintf(items[n].path, sizeof(items[n].path), "%s", f->path);
+                copy_str(items[n].sha, sizeof(items[n].sha), f->sha);
+                copy_str(items[n].id, sizeof(items[n].id), id);
+                n++;
+                free(f->path);
+                memmove(&cur->v[i], &cur->v[i + 1],
+                        (cur->n - i - 1) * sizeof(cur->v[0]));
+                cur->n--;
+                continue;   /* same index now holds the next entry */
+            }
+        }
+        i++;
+    }
+    return n;
+}
+
 /* Build report JSON from a finished scan. Caller owns *out (jb_free). */
 static void build_report(const guard_list *cur, const guard_list *base,
                          int has_base, const char *base_time,
                          int64_t base_epoch, int64_t now_epoch,
                          int64_t elapsed_ms, uint64_t bytes_hashed,
-                         jbuf *out)
+                         const gate_item *gated, size_t ngated,
+                         long counts_out[4], jbuf *out)
 {
     rlist  add, chg, rem, susp;
     ruleset bad, good;
-    char   rpath[GUARD_MAX_PATH + 48];
     char   time_str[64];
     size_t i, j;
     int    truncated = 0;
@@ -1944,10 +2595,7 @@ static void build_report(const guard_list *cur, const guard_list *base,
     memset(&rem, 0, sizeof(rem));
     memset(&susp, 0, sizeof(susp));
 
-    snprintf(rpath, sizeof(rpath), "%s/rules/known_bad.txt", G.data_dir);
-    rules_load(&bad, rpath);
-    snprintf(rpath, sizeof(rpath), "%s/rules/known_good.txt", G.data_dir);
-    rules_load(&good, rpath);
+    trust_rules_load(&good, &bad);
 
     if (!has_base) {
         for (i = 0; i < cur->n; i++) {
@@ -2035,12 +2683,33 @@ static void build_report(const guard_list *cur, const guard_list *base,
               (unsigned long long)cur->n);
     if (truncated)
         jb_puts(out, ",\"lists_truncated\":true");
+    if (ngated > 0) {
+        jb_puts(out, ",\"gated\":[");
+        for (i = 0; i < ngated; i++) {
+            if (i)
+                jb_putc(out, ',');
+            jb_puts(out, "{\"path\":");
+            jb_str(out, gated[i].path);
+            jb_puts(out, ",\"sha256\":");
+            jb_str(out, gated[i].sha);
+            jb_puts(out, ",\"id\":");
+            jb_str(out, gated[i].id);
+            jb_putc(out, '}');
+        }
+        jb_putc(out, ']');
+    }
     emit_list(out, "suspicious", &susp, GUARD_REPORT_SUSP_MAX);
     emit_list(out, "added", &add, GUARD_REPORT_LIST_MAX);
     emit_list(out, "changed", &chg, GUARD_REPORT_LIST_MAX);
     emit_list(out, "removed", &rem, GUARD_REPORT_LIST_MAX);
     jb_puts(out, "}\n");
 
+    if (counts_out) {
+        counts_out[0] = (long)add.n;
+        counts_out[1] = (long)chg.n;
+        counts_out[2] = (long)rem.n;
+        counts_out[3] = (long)susp.n;
+    }
     ruleset_free(&bad);
     ruleset_free(&good);
     rlist_free(&add);
@@ -2064,18 +2733,25 @@ static void *scan_thread(void *arg)
     char       report_path[GUARD_MAX_PATH + 32];
     char       werr[256] = "";
     int        wr = -1;
-    size_t     i;
+    size_t     i, ngated = 0;
     int        prev_state_done;
     size_t     files_n;
+    long       counts[4] = {0, 0, 0, 0};
+    char       origin[16] = "manual";
+    int        gate_on = 0;
+    gate_item *gated;
 
     (void)arg;
     memset(&cur, 0, sizeof(cur));
     memset(&base, 0, sizeof(base));
+    gated = calloc(64, sizeof(*gated));
     start_ms = mono_ms();
 
     for (i = 0; i < (size_t)G.nroots; i++)
         walk_dir(G.roots[i], 0, &cur);
+    collect_configs(&cur, 0);
     glist_sort(&cur);
+    glist_dedupe(&cur);
     guard_log("scan walked: files=%zu bytes_hashed=%llu elapsed_ms=%lld",
               cur.n, (unsigned long long)G.bytes_hashed, (long long)(mono_ms() - start_ms));
 
@@ -2089,6 +2765,8 @@ static void *scan_thread(void *arg)
     has_base = G.has_baseline;
     copy_str(base_time, sizeof(base_time), G.baseline_time);
     base_epoch = G.baseline_epoch;
+    gate_on = G.gate_enabled;
+    copy_str(origin, sizeof(origin), G.scan_origin);
     if (has_base && glist_copy(&base, &G.baseline) != 0) {
         /* Out of memory: fall back to the no-baseline report path. */
         has_base = 0;
@@ -2098,8 +2776,18 @@ static void *scan_thread(void *arg)
     hashed = G.bytes_hashed;
     pthread_mutex_unlock(&MU);
 
+    /* Optional autoload gate (never on a first run without a baseline). */
+    if (gate_on && has_base && gated) {
+        ruleset good, bad;
+
+        trust_rules_load(&good, &bad);
+        ngated = gate_filter(&cur, &base, has_base, &bad, &good, gated, 64);
+        ruleset_free(&good);
+        ruleset_free(&bad);
+    }
+
     build_report(&cur, &base, has_base, base_time, base_epoch,
-                 now_epoch, elapsed, hashed, &rep);
+                 now_epoch, elapsed, hashed, gated, ngated, counts, &rep);
 
     snprintf(report_path, sizeof(report_path), "%s/report.json", G.data_dir);
     if (rep.oom) {
@@ -2108,7 +2796,8 @@ static void *scan_thread(void *arg)
         wr = write_file_atomic(report_path, rep.data, rep.len, werr,
                                sizeof(werr));
     }
-    guard_log("scan report: %s (wr=%d, %zu bytes)", wr == 0 ? "ok" : werr, wr, rep.len);
+    guard_log("scan report: %s (wr=%d, %zu bytes) origin=%s gated=%zu",
+              wr == 0 ? "ok" : werr, wr, rep.len, origin, ngated);
 
     pthread_mutex_lock(&MU);
     G.scanning = 0;
@@ -2144,6 +2833,24 @@ static void *scan_thread(void *arg)
         G.has_report = 1;
         rep.data = NULL;
     }
+
+    /* Raise a live alert for background scans that found something. */
+    if (wr == 0 && ngated > 0) {
+        G.alert_seq++;
+        G.alert_epoch = now_epoch;
+        copy_str(G.alert_kind, sizeof(G.alert_kind), "gate");
+        G.alert_count = (int64_t)ngated;
+    } else if (wr == 0 &&
+               (strcmp(origin, "watch") == 0 || strcmp(origin, "boot") == 0) &&
+               (counts[3] > 0 || counts[0] > 0 || counts[1] > 0 ||
+                counts[2] > 0)) {
+        G.alert_seq++;
+        G.alert_epoch = now_epoch;
+        copy_str(G.alert_kind, sizeof(G.alert_kind),
+                 counts[3] > 0 ? "suspicious" : "changes");
+        G.alert_count = counts[3] > 0 ? (int64_t)counts[3]
+                       : (int64_t)(counts[0] + counts[1] + counts[2]);
+    }
     pthread_mutex_unlock(&MU);
 
     printf("ps5-guard: scan finished: files=%llu bytes=%llu elapsed_ms=%lld%s%s\n",
@@ -2151,13 +2858,14 @@ static void *scan_thread(void *arg)
            (long long)elapsed, wr == 0 ? "" : " error=",
            wr == 0 ? "" : werr);
 
+    free(gated);
     glist_free(&base);
     jb_free(&rep);
     return NULL;
 }
 
 /* Caller holds MU. */
-static int start_scan_locked(char *err, size_t errsz)
+static int start_scan_locked(const char *origin, char *err, size_t errsz)
 {
     pthread_t tid;
     char      old_state[16];
@@ -2171,6 +2879,7 @@ static int start_scan_locked(char *err, size_t errsz)
         return -1;
     }
     copy_str(old_state, sizeof(old_state), G.last_state);
+    copy_str(G.scan_origin, sizeof(G.scan_origin), origin ? origin : "manual");
     G.scanning = 1;
     G.scan_started_ms = mono_ms();
     G.scan_start_epoch = (int64_t)time(NULL);
@@ -2206,6 +2915,9 @@ const char *guard_data_dir(void)         { return G.data_dir; }
 int         guard_base_port(void)        { return G.port_base; }
 int         guard_autoscan_enabled(void) { return G.autoscan_enabled; }
 int         guard_autoscan_delay_ms(void){ return G.autoscan_delay_ms; }
+const char *guard_api_key(void)          { return G.api_key; }
+const char *guard_session_token(void)    { return G.session_token; }
+int         guard_auth_required(void)    { return G.auth_required; }
 
 void guard_set_bound_port(int port)
 {
@@ -2225,8 +2937,15 @@ int guard_init(const guard_options *opt)
     G.port_base = 5920;
     G.autoscan_enabled = 1;
     G.autoscan_delay_ms = 3000;
+    G.auth_required = 1;
+    G.watch_enabled = 0;
+    G.watch_interval_s = 60;
+    G.gate_enabled = 0;
     copy_str(G.bind, sizeof(G.bind), "0.0.0.0");
     copy_str(G.roots_csv, sizeof(G.roots_csv), DEFAULT_ROOTS);
+    copy_str(G.config_csv, sizeof(G.config_csv), DEFAULT_CONFIG_PATHS);
+    copy_str(G.ports_expected_csv, sizeof(G.ports_expected_csv),
+             DEFAULT_PORTS_EXPECTED);
     snprintf(G.last_state, sizeof(G.last_state), "never");
 
     /* Data directory: arg > GUARD_DATA > default. */
@@ -2266,6 +2985,11 @@ int guard_init(const guard_options *opt)
         copy_str(G.roots_csv, sizeof(G.roots_csv), opt->roots_csv);
     else if ((env = getenv("GUARD_ROOTS")) && *env)
         copy_str(G.roots_csv, sizeof(G.roots_csv), env);
+    /* Config paths: arg > GUARD_CONFIG_PATHS > guard.ini > default. */
+    if (opt && opt->config_csv)
+        copy_str(G.config_csv, sizeof(G.config_csv), opt->config_csv);
+    else if ((env = getenv("GUARD_CONFIG_PATHS")) && *env)
+        copy_str(G.config_csv, sizeof(G.config_csv), env);
     /* Bind: arg > GUARD_BIND > default. */
     if (opt && opt->bind && *opt->bind)
         copy_str(G.bind, sizeof(G.bind), opt->bind);
@@ -2278,9 +3002,45 @@ int guard_init(const guard_options *opt)
         G.autoscan_enabled = 0;
     if (opt && opt->autoscan_delay_ms > 0)
         G.autoscan_delay_ms = opt->autoscan_delay_ms;
+    /* Auth switch: --no-auth > GUARD_AUTH=0 > guard.ini auth=. */
+    if (opt && opt->no_auth)
+        G.no_auth = 1;
+    else if ((env = getenv("GUARD_AUTH")) && *env && atoi(env) == 0)
+        G.no_auth = 1;
+    if (G.no_auth)
+        G.auth_required = 0;
+    /* Watch interval: arg > GUARD_WATCH_INTERVAL > guard.ini > 60. */
+    if (opt && opt->watch_interval_s > 0)
+        G.watch_interval_s = opt->watch_interval_s;
+    else if ((env = getenv("GUARD_WATCH_INTERVAL")) && atoi(env) > 0)
+        G.watch_interval_s = atoi(env);
+    if (G.watch_interval_s < 1)
+        G.watch_interval_s = 1;
 
     ini_create_default();
     split_roots();
+    split_configs();
+    split_ports_expected();
+
+    /* API key: generate once, keep it in guard.ini (never echoed in logs). */
+    if (!G.api_key[0]) {
+        char kerr[128] = "";
+
+        random_hex(G.api_key, 16);
+        if (ini_set_key("api_key", G.api_key, kerr, sizeof(kerr)) != 0)
+            printf("ps5-guard: could not persist api_key: %s\n", kerr);
+    }
+    {
+        char src[160];
+        char file[GUARD_MAX_PATH + 32];
+
+        snprintf(src, sizeof(src), "ps5-guard-session-v1:%s", G.api_key);
+        sha256_buf_hex(src, strlen(src), G.session_token);
+        snprintf(file, sizeof(file), "%s/guard.ini", G.data_dir);
+        chmod(file, 0600);
+        snprintf(file, sizeof(file), "%s/quarantine", G.data_dir);
+        mkdir_p(file);
+    }
 
     snprintf(rules_dir, sizeof(rules_dir), "%s/rules", G.data_dir);
     mkdir_p(rules_dir);
@@ -2292,10 +3052,12 @@ int guard_init(const guard_options *opt)
     baseline_load();
     report_load();
 
-    printf("ps5-guard: data=%s sysroot=%s roots=%d enabled=%d baseline=%s report=%s\n",
+    printf("ps5-guard: data=%s sysroot=%s roots=%d configs=%d enabled=%d "
+           "baseline=%s report=%s auth=%s watch=%s gate=%s\n",
            G.data_dir, G.sysroot[0] ? G.sysroot : "(none)", G.nroots,
-           G.enabled, G.has_baseline ? "yes" : "no",
-           G.has_report ? "yes" : "no");
+           G.nconfigs, G.enabled, G.has_baseline ? "yes" : "no",
+           G.has_report ? "yes" : "no", G.auth_required ? "on" : "off",
+           G.watch_enabled ? "on" : "off", G.gate_enabled ? "on" : "off");
     return 0;
 }
 
@@ -2369,6 +3131,24 @@ int guard_status_json(jbuf *b)
     jb_putc(b, ']');
     jb_printf(b, ",\"autoscan\":{\"enabled\":%s,\"delay_ms\":%d}",
               G.autoscan_enabled ? "true" : "false", G.autoscan_delay_ms);
+    jb_puts(b, ",\"baseline_sha256\":");
+    jb_str(b, G.baseline_sha256);
+    jb_printf(b, ",\"watch\":{\"enabled\":%s,\"interval_s\":%d,"
+                 "\"last_check_epoch\":%lld,\"last_result\":",
+              G.watch_enabled ? "true" : "false", G.watch_interval_s,
+              (long long)G.watch_last_epoch);
+    jb_str(b, G.watch_last_result == 1 ? "clean" :
+             G.watch_last_result == 2 ? "changed" : "never");
+    jb_printf(b, ",\"last_changed\":%lld,\"triggers\":%llu}",
+              (long long)G.watch_last_changed,
+              (unsigned long long)G.watch_triggers);
+    jb_printf(b, ",\"gate\":{\"enabled\":%s}",
+              G.gate_enabled ? "true" : "false");
+    jb_puts(b, ",\"alert\":{\"seq\":");
+    jb_printf(b, "%llu,\"epoch\":%lld,\"kind\":",
+              (unsigned long long)G.alert_seq, (long long)G.alert_epoch);
+    jb_str(b, G.alert_kind);
+    jb_printf(b, ",\"count\":%lld}", (long long)G.alert_count);
     jb_puts(b, "}");
     pthread_mutex_unlock(&MU);
     return b->oom ? -1 : 0;
@@ -2399,7 +3179,7 @@ int guard_start_scan(char *err, size_t errsz)
     int rc;
 
     pthread_mutex_lock(&MU);
-    rc = start_scan_locked(err, errsz);
+    rc = start_scan_locked("manual", err, errsz);
     pthread_mutex_unlock(&MU);
     if (rc == 0)
         printf("ps5-guard: scan started\n");
@@ -2416,7 +3196,7 @@ void guard_autoscan_tick(void)
         pthread_mutex_unlock(&MU);
         return;
     }
-    rc = start_scan_locked(err, sizeof(err));
+    rc = start_scan_locked("boot", err, sizeof(err));
     pthread_mutex_unlock(&MU);
     if (rc == 0)
         printf("ps5-guard: auto-scan started (enabled + baseline)\n");
@@ -2465,7 +3245,8 @@ int guard_set_enabled(int enabled, char *err, size_t errsz)
 }
 
 int guard_make_baseline(char *time_out, size_t time_sz, int64_t *epoch_out,
-                        int *files_out, char *err, size_t errsz)
+                        int *files_out, char *sha_out, size_t sha_sz,
+                        char *err, size_t errsz)
 {
     jbuf     b;
     char     path[GUARD_MAX_PATH + 32];
@@ -2499,7 +3280,8 @@ int guard_make_baseline(char *time_out, size_t time_sz, int64_t *epoch_out,
         jb_printf(&b, ",\"size\":%llu,\"mtime\":%lld,\"sha256\":",
                   (unsigned long long)f->size, (long long)f->mtime);
         jb_str(&b, f->sha);
-        jb_printf(&b, ",\"big\":%d,\"elf\":%d}", f->big ? 1 : 0,
+        jb_printf(&b, ",\"big\":%d,\"edges\":%d,\"cfg\":%d,\"elf\":%d}",
+                  f->big ? 1 : 0, f->edges ? 1 : 0, f->cfg ? 1 : 0,
                   f->elf ? 1 : 0);
     }
     jb_puts(&b, "]}\n");
@@ -2525,6 +3307,7 @@ int guard_make_baseline(char *time_out, size_t time_sz, int64_t *epoch_out,
         pthread_mutex_unlock(&MU);
         return -1;
     }
+    sha256_buf_hex(b.data, b.len, G.baseline_sha256);
     jb_free(&b);
 
     glist_free(&G.baseline);
@@ -2532,9 +3315,12 @@ int guard_make_baseline(char *time_out, size_t time_sz, int64_t *epoch_out,
     G.has_baseline = 1;
     G.baseline_epoch = now;
     copy_str(G.baseline_time, sizeof(G.baseline_time), tstr);
+    G.watch_last_digest[0] = '\0';
 
     if (time_out && time_sz)
         copy_str(time_out, time_sz, tstr);
+    if (sha_out && sha_sz)
+        copy_str(sha_out, sha_sz, G.baseline_sha256);
     if (epoch_out)
         *epoch_out = now;
     nfiles = (int)G.last_files.n;
@@ -2545,4 +3331,682 @@ int guard_make_baseline(char *time_out, size_t time_sz, int64_t *epoch_out,
     if (rc == 0)
         printf("ps5-guard: baseline set: files=%d\n", nfiles);
     return rc;
+}
+
+/* ---- watch mode ------------------------------------------------------- */
+
+static int is_current_config_path(const char *full)
+{
+    int i;
+
+    for (i = 0; i < G.nconfigs; i++) {
+        char p[GUARD_MAX_PATH];
+
+        sysroot_path(p, sizeof(p), G.configs[i]);
+        if (strcmp(p, full) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+void guard_watch_tick(void)
+{
+    int        enabled, interval, has_base, scanning;
+    int64_t    last_ms, now_ms, now_epoch;
+    guard_list meta;
+    int64_t    changed = 0;
+    char       err[128] = "";
+    char       mdigest[65] = "";
+    int        started = -1;
+
+    pthread_mutex_lock(&MU);
+    enabled = G.watch_enabled && G.enabled;
+    interval = G.watch_interval_s;
+    has_base = G.has_baseline;
+    scanning = G.scanning;
+    last_ms = G.watch_last_ms;
+    pthread_mutex_unlock(&MU);
+    if (!enabled || !has_base || scanning)
+        return;
+    now_ms = mono_ms();
+    if (last_ms > 0 && now_ms - last_ms < (int64_t)interval * 1000)
+        return;
+
+    memset(&meta, 0, sizeof(meta));
+    {
+        size_t i;
+
+        for (i = 0; i < (size_t)G.nroots; i++)
+            walk_dir_meta(G.roots[i], 0, &meta);
+    }
+    collect_configs(&meta, 1);
+    glist_sort(&meta);
+    glist_dedupe(&meta);
+    list_meta_digest(&meta, mdigest);
+    now_epoch = (int64_t)time(NULL);
+
+    pthread_mutex_lock(&MU);
+    if (!G.watch_enabled || !G.enabled || !G.has_baseline || G.scanning) {
+        pthread_mutex_unlock(&MU);
+        glist_free(&meta);
+        return;
+    }
+    G.watch_last_ms = now_ms;
+    G.watch_last_epoch = now_epoch;
+    G.watch_last_result = 1;
+    G.watch_last_changed = 0;
+    {
+        size_t i = 0, j = 0;
+
+        while (i < meta.n || j < G.baseline.n) {
+            int c;
+
+            if (j >= G.baseline.n)
+                c = -1;
+            else if (i >= meta.n)
+                c = 1;
+            else
+                c = strcmp(meta.v[i].path, G.baseline.v[j].path);
+
+            if (c < 0) {
+                changed++;
+                i++;
+            } else if (c > 0) {
+                const guard_file *b = &G.baseline.v[j];
+
+                if (!b->cfg || is_current_config_path(b->path))
+                    changed++;
+                j++;
+            } else {
+                if (meta.v[i].size != G.baseline.v[j].size ||
+                    meta.v[i].mtime != G.baseline.v[j].mtime)
+                    changed++;
+                i++;
+                j++;
+            }
+        }
+    }
+    if (changed == 0) {
+        G.watch_last_result = 1;
+        G.watch_last_changed = 0;
+        copy_str(G.watch_last_digest, sizeof(G.watch_last_digest), mdigest);
+    } else if (strcmp(mdigest, G.watch_last_digest) == 0) {
+        /* Same tree as the last triggered scan: do not scan in a loop. */
+        G.watch_last_result = 2;
+        G.watch_last_changed = changed;
+    } else {
+        G.watch_last_result = 2;
+        G.watch_last_changed = changed;
+        G.watch_triggers++;
+        copy_str(G.watch_last_digest, sizeof(G.watch_last_digest), mdigest);
+        guard_log("watch: %lld change(s) detected; requesting scan",
+                  (long long)changed);
+        if (!G.scanning) {
+            started = start_scan_locked("watch", err, sizeof(err));
+            if (started != 0)
+                guard_log("watch: scan not started: %s", err);
+        }
+    }
+    pthread_mutex_unlock(&MU);
+    glist_free(&meta);
+}
+
+/* ---- watch / gate toggles --------------------------------------------- */
+
+int guard_set_watch(int enabled, char *err, size_t errsz)
+{
+    int rc = 0;
+
+    pthread_mutex_lock(&MU);
+    if (G.watch_enabled != (enabled ? 1 : 0)) {
+        rc = ini_set_key("watch", enabled ? "1" : "0", err, errsz);
+        if (rc == 0) {
+            G.watch_enabled = enabled ? 1 : 0;
+            G.watch_last_ms = 0;
+            G.watch_last_result = 0;
+            G.watch_last_changed = 0;
+            G.watch_last_digest[0] = '\0';
+        }
+    }
+    pthread_mutex_unlock(&MU);
+    if (rc == 0)
+        printf("ps5-guard: watch %s\n", enabled ? "on" : "off");
+    return rc;
+}
+
+int guard_set_gate(int enabled, char *err, size_t errsz)
+{
+    int rc = 0;
+
+    pthread_mutex_lock(&MU);
+    if (G.gate_enabled != (enabled ? 1 : 0)) {
+        rc = ini_set_key("gate", enabled ? "1" : "0", err, errsz);
+        if (rc == 0)
+            G.gate_enabled = enabled ? 1 : 0;
+    }
+    pthread_mutex_unlock(&MU);
+    if (rc == 0)
+        printf("ps5-guard: gate %s\n", enabled ? "on" : "off");
+    return rc;
+}
+
+/* ---- quarantine ------------------------------------------------------- */
+
+static int q_id_ok(const char *id)
+{
+    size_t i, n;
+
+    if (!id || !(n = strlen(id)) || n > 96)
+        return 0;
+    for (i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)id[i];
+
+        if (!(isalnum(c) || c == '-' || c == '_' || c == '.'))
+            return 0;
+    }
+    if (strstr(id, ".."))
+        return 0;
+    return 1;
+}
+
+static int path_under_roots(const char *path)
+{
+    int i;
+
+    for (i = 0; i < G.nroots; i++) {
+        size_t rl = strlen(G.roots[i]);
+
+        if (rl && strncmp(path, G.roots[i], rl) == 0 &&
+            (path[rl] == '/' || path[rl] == '\0'))
+            return 1;
+    }
+    return 0;
+}
+
+static int copy_file_bytes(const char *src, const char *dst)
+{
+    int     in = -1, out = -1;
+    char   *buf = NULL;
+    ssize_t n;
+    int     ok = 0;
+
+    in = open(src, O_RDONLY | O_NOFOLLOW);
+    if (in < 0)
+        goto done;
+    out = open(dst, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (out < 0)
+        goto done;
+    buf = malloc(64 * 1024);
+    if (!buf)
+        goto done;
+    while ((n = read(in, buf, 64 * 1024)) > 0) {
+        ssize_t off = 0;
+
+        while (off < n) {
+            ssize_t w = write(out, buf + off, (size_t)(n - off));
+
+            if (w <= 0) {
+                if (w < 0 && errno == EINTR)
+                    continue;
+                goto done;
+            }
+            off += w;
+        }
+    }
+    if (n < 0)
+        goto done;
+    fsync(out);
+    ok = 1;
+done:
+    free(buf);
+    if (in >= 0) close(in);
+    if (out >= 0) close(out);
+    if (!ok) unlink(dst);
+    return ok ? 0 : -1;
+}
+
+/* rename(), falling back to copy+unlink when crossing filesystems. */
+static int move_file_any(const char *src, const char *dst)
+{
+    if (rename(src, dst) == 0)
+        return 0;
+    if (errno != EXDEV)
+        return -1;
+    if (copy_file_bytes(src, dst) != 0)
+        return -1;
+    if (unlink(src) != 0)
+        return -1;
+    return 0;
+}
+
+static int json_get_string(const char *buf, size_t len, const char *wanted,
+                           char *out, size_t outsz)
+{
+    jscan s = { buf, buf + len };
+    char  key[64];
+
+    out[0] = '\0';
+    if (js_expect(&s, '{') != 0)
+        return -1;
+    for (;;) {
+        js_ws(&s);
+        if (s.p < s.end && *s.p == '}') {
+            s.p++;
+            break;
+        }
+        if (js_string(&s, key, sizeof(key)) != 0 || js_expect(&s, ':') != 0)
+            return -1;
+        if (strcmp(key, wanted) == 0)
+            return js_string(&s, out, outsz);
+        if (js_skip_value(&s) != 0)
+            return -1;
+        js_ws(&s);
+        if (s.p < s.end && *s.p == ',') {
+            s.p++;
+            continue;
+        }
+        if (s.p < s.end && *s.p == '}') {
+            s.p++;
+            break;
+        }
+        return -1;
+    }
+    return -1;
+}
+
+static int quarantine_move_internal(const char *path, const char *reason,
+                                    const char *sha_hint, char *id_out,
+                                    size_t idsz, char *err, size_t errsz)
+{
+    char        qroot[GUARD_MAX_PATH + 32], qdir[GUARD_MAX_PATH + 128];
+    char        qfile[GUARD_MAX_PATH + 160], mfile[GUARD_MAX_PATH + 160];
+    char        id[64], tstr[64];
+    struct stat st;
+    int64_t     now;
+    uint64_t    seq;
+    size_t      i;
+    jbuf        m;
+    char        sha[65] = "";
+
+    if (!path || !*path) {
+        set_err(err, errsz, "missing path");
+        return -1;
+    }
+    if (!path_under_roots(path)) {
+        set_err(err, errsz, "path is outside the scan roots");
+        return -1;
+    }
+    if (lstat(path, &st) != 0 || S_ISLNK(st.st_mode) || !S_ISREG(st.st_mode)) {
+        set_err(err, errsz, "not a regular file");
+        return -1;
+    }
+    snprintf(qroot, sizeof(qroot), "%s/quarantine", G.data_dir);
+    mkdir_p(qroot);
+    now = (int64_t)time(NULL);
+
+    /* id = <epoch>-<seq>, unique in the quarantine dir */
+    for (i = 0; i < 1000; i++) {
+        pthread_mutex_lock(&MU);
+        seq = ++G.q_seq;
+        pthread_mutex_unlock(&MU);
+        snprintf(id, sizeof(id), "%lld-%llu", (long long)now,
+                 (unsigned long long)seq);
+        snprintf(qdir, sizeof(qdir), "%s/%s", qroot, id);
+        if (access(qdir, F_OK) != 0)
+            break;
+        id[0] = '\0';
+    }
+    if (!id[0]) {
+        set_err(err, errsz, "could not allocate a quarantine id");
+        return -1;
+    }
+    if (mkdir(qdir, 0700) != 0) {
+        set_err(err, errsz, "cannot create quarantine entry");
+        return -1;
+    }
+    snprintf(qfile, sizeof(qfile), "%s/file", qdir);
+    if (move_file_any(path, qfile) != 0) {
+        char e[128];
+
+        snprintf(e, sizeof(e), "move failed: %s", strerror(errno));
+        set_err(err, errsz, e);
+        rmdir(qdir);
+        return -1;
+    }
+    /* Fingerprint the quarantined file (works for big files too). */
+    {
+        int      fd = open(qfile, O_RDONLY | O_NOFOLLOW);
+        uint64_t sz = (uint64_t)(st.st_size > 0 ? st.st_size : 0);
+
+        if (fd >= 0) {
+            hash_fd(fd, sz, sha, NULL, NULL, NULL, NULL);
+            close(fd);
+        }
+    }
+    if (!sha[0] && sha_hint)
+        copy_str(sha, sizeof(sha), sha_hint);
+    fmt_local(now, tstr, sizeof(tstr));
+    jb_init(&m);
+    jb_puts(&m, "{\"id\":");
+    jb_str(&m, id);
+    jb_puts(&m, ",\"path\":");
+    jb_str(&m, path);
+    jb_puts(&m, ",\"name\":");
+    jb_str(&m, strrchr(path, '/') ? strrchr(path, '/') + 1 : path);
+    jb_printf(&m, ",\"size\":%llu", (unsigned long long)st.st_size);
+    jb_puts(&m, ",\"sha256\":");
+    jb_str(&m, sha);
+    jb_puts(&m, ",\"reason\":");
+    jb_str(&m, reason ? reason : "manual");
+    jb_puts(&m, ",\"time\":");
+    jb_str(&m, tstr);
+    jb_printf(&m, ",\"time_epoch\":%lld}", (long long)now);
+    snprintf(mfile, sizeof(mfile), "%s/meta.json", qdir);
+    if (m.oom || write_file_atomic(mfile, m.data, m.len, err, errsz) != 0) {
+        jb_free(&m);
+        move_file_any(qfile, path);
+        rmdir(qdir);
+        if (m.oom)
+            set_err(err, errsz, "out of memory");
+        return -1;
+    }
+    jb_free(&m);
+    guard_log("quarantine: %s -> %s (%s)", path, id, reason ? reason : "manual");
+    if (id_out && idsz)
+        copy_str(id_out, idsz, id);
+    return 0;
+}
+
+int guard_quarantine_move(const char *path, const char *reason, char *err,
+                          size_t errsz)
+{
+    return quarantine_move_internal(path, reason ? reason : "manual", NULL,
+                                    NULL, 0, err, errsz);
+}
+
+static int q_item_cmp(const void *a, const void *b)
+{
+    const char *const *x = a, *const *y = b;
+
+    return strcmp(*y, *x);   /* descending id (epoch first) */
+}
+
+int guard_quarantine_json(jbuf *b)
+{
+    char          qroot[GUARD_MAX_PATH + 32];
+    DIR          *d;
+    struct dirent *de;
+    char        **metas = NULL;
+    size_t        n = 0, cap = 0, i;
+    int           first = 1;
+
+    snprintf(qroot, sizeof(qroot), "%s/quarantine", G.data_dir);
+    d = opendir(qroot);
+    jb_puts(b, "{\"ok\":true,\"items\":[");
+    if (d) {
+        while ((de = readdir(d)) != NULL) {
+            char  mfile[GUARD_MAX_PATH + 400];
+            char *raw;
+            size_t len = 0;
+
+            if (!q_id_ok(de->d_name))
+                continue;
+            snprintf(mfile, sizeof(mfile), "%s/%s/meta.json", qroot,
+                     de->d_name);
+            raw = read_file_all(mfile, 64u * 1024u, &len);
+            if (!raw)
+                continue;
+            if (n == cap) {
+                size_t nc = cap ? cap * 2 : 8;
+                char **nv = realloc(metas, nc * sizeof(*nv));
+
+                if (!nv) {
+                    free(raw);
+                    break;
+                }
+                metas = nv;
+                cap = nc;
+            }
+            metas[n++] = raw;
+        }
+        closedir(d);
+    }
+    if (n > 1)
+        qsort(metas, n, sizeof(metas[0]), q_item_cmp);
+    for (i = 0; i < n; i++) {
+        if (!first)
+            jb_putc(b, ',');
+        first = 0;
+        jb_puts(b, metas[i]);
+        free(metas[i]);
+    }
+    free(metas);
+    jb_printf(b, "],\"count\":%zu}", n);
+    return b->oom ? -1 : 0;
+}
+
+static int q_load_meta(const char *id, char *path_out, size_t pathsz,
+                       char *err, size_t errsz)
+{
+    char   mfile[GUARD_MAX_PATH + 160];
+    char  *raw;
+    size_t len = 0;
+    int    rc = -1;
+
+    snprintf(mfile, sizeof(mfile), "%s/quarantine/%s/meta.json", G.data_dir,
+             id);
+    raw = read_file_all(mfile, 64u * 1024u, &len);
+    if (!raw) {
+        set_err(err, errsz, "quarantine entry not found");
+        return -1;
+    }
+    if (json_get_string(raw, len, "path", path_out, pathsz) == 0)
+        rc = 0;
+    else
+        set_err(err, errsz, "quarantine metadata is corrupt");
+    free(raw);
+    return rc;
+}
+
+int guard_quarantine_restore(const char *id, char *err, size_t errsz)
+{
+    char        path[GUARD_MAX_PATH], qdir[GUARD_MAX_PATH + 128];
+    char        qfile[GUARD_MAX_PATH + 160], mfile[GUARD_MAX_PATH + 160];
+    char        parent[GUARD_MAX_PATH];
+    struct stat st;
+    char       *slash;
+
+    if (!q_id_ok(id)) {
+        set_err(err, errsz, "invalid quarantine id");
+        return -1;
+    }
+    if (q_load_meta(id, path, sizeof(path), err, errsz) != 0)
+        return -1;
+    if (!path_under_roots(path)) {
+        set_err(err, errsz, "path is outside the scan roots");
+        return -1;
+    }
+    snprintf(qdir, sizeof(qdir), "%s/quarantine/%s", G.data_dir, id);
+    snprintf(qfile, sizeof(qfile), "%s/file", qdir);
+    snprintf(mfile, sizeof(mfile), "%s/meta.json", qdir);
+    if (lstat(qfile, &st) != 0) {
+        set_err(err, errsz, "quarantined file is missing");
+        return -1;
+    }
+    if (lstat(path, &st) == 0) {
+        set_err(err, errsz, "target already exists");
+        return -1;
+    }
+    copy_str(parent, sizeof(parent), path);
+    slash = strrchr(parent, '/');
+    if (slash) {
+        *slash = '\0';
+        if (parent[0])
+            mkdir_p(parent);
+    }
+    if (move_file_any(qfile, path) != 0) {
+        set_err(err, errsz, "could not restore the file");
+        return -1;
+    }
+    unlink(mfile);
+    rmdir(qdir);
+    guard_log("quarantine restore: %s -> %s", id, path);
+    return 0;
+}
+
+int guard_quarantine_delete(const char *id, char *err, size_t errsz)
+{
+    char qdir[GUARD_MAX_PATH + 128], qfile[GUARD_MAX_PATH + 160];
+    char mfile[GUARD_MAX_PATH + 160];
+
+    if (!q_id_ok(id)) {
+        set_err(err, errsz, "invalid quarantine id");
+        return -1;
+    }
+    snprintf(qdir, sizeof(qdir), "%s/quarantine/%s", G.data_dir, id);
+    snprintf(qfile, sizeof(qfile), "%s/file", qdir);
+    snprintf(mfile, sizeof(mfile), "%s/meta.json", qdir);
+    if (access(qdir, F_OK) != 0) {
+        set_err(err, errsz, "quarantine entry not found");
+        return -1;
+    }
+    unlink(qfile);
+    unlink(mfile);
+    if (rmdir(qdir) != 0) {
+        set_err(err, errsz, "could not remove the quarantine entry");
+        return -1;
+    }
+    guard_log("quarantine delete: %s", id);
+    return 0;
+}
+
+/* ---- localhost port probe --------------------------------------------- */
+
+static int probe_port(int port)
+{
+    struct sockaddr_in sa;
+    struct timeval     tv;
+    fd_set             wfds;
+    int                fd, flags, rc, soerr = 0;
+    socklen_t          sl = sizeof(soerr);
+
+    fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0)
+        return 0;
+    flags = fcntl(fd, F_GETFL, 0);
+    if (flags >= 0)
+        fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons((unsigned short)port);
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    rc = connect(fd, (struct sockaddr *)&sa, sizeof(sa));
+    if (rc == 0) {
+        close(fd);
+        return 1;
+    }
+    if (errno != EINPROGRESS) {
+        close(fd);
+        return 0;
+    }
+    FD_ZERO(&wfds);
+    FD_SET(fd, &wfds);
+    tv.tv_sec = 0;
+    tv.tv_usec = 60000;
+    rc = select(fd + 1, NULL, &wfds, NULL, &tv);
+    if (rc > 0 && FD_ISSET(fd, &wfds) &&
+        getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &sl) == 0 && soerr == 0) {
+        close(fd);
+        return 1;
+    }
+    close(fd);
+    return 0;
+}
+
+static int port_expected(int port, const int *exp, int nexp, int own)
+{
+    int i;
+
+    if (port == own)
+        return 1;
+    for (i = 0; i < nexp; i++)
+        if (exp[i] == port)
+            return 1;
+    return 0;
+}
+
+int guard_ports_json(jbuf *b)
+{
+    static const int base_ports[] = {
+        21, 22, 23, 25, 53, 80, 443, 445, 631, 744, 1337, 2121, 3000, 3232,
+        5000, 5900, 7860, 7861, 8000, 8443, 8888, 8890, 9000, 10000, 10101
+    };
+    int      ports[160], uniq[160], nports = 0, nuniq = 0, i, j, own;
+    int      opened[160], nopen = 0;
+    int      exp[64], nexp;
+    char     tstr[64];
+    int64_t  now = (int64_t)time(NULL);
+    int      first = 1, firstu = 1;
+
+    pthread_mutex_lock(&MU);
+    own = G.port_bound > 0 ? G.port_bound : G.port_base;
+    nexp = G.nports_expected;
+    if (nexp > 64)
+        nexp = 64;
+    memcpy(exp, G.ports_expected, (size_t)nexp * sizeof(exp[0]));
+    pthread_mutex_unlock(&MU);
+
+    for (i = 0; i < (int)(sizeof(base_ports) / sizeof(base_ports[0])); i++)
+        ports[nports++] = base_ports[i];
+    for (i = 5920; i <= 5929 && nports < 150; i++)
+        ports[nports++] = i;
+    for (i = 8080; i <= 8095 && nports < 155; i++)
+        ports[nports++] = i;
+    for (i = 9020; i <= 9029 && nports < 160; i++)
+        ports[nports++] = i;
+    ports[nports++] = own;
+
+    for (i = 0; i < nports; i++) {
+        int dup = 0;
+
+        for (j = 0; j < nuniq; j++)
+            if (uniq[j] == ports[i]) {
+                dup = 1;
+                break;
+            }
+        if (dup)
+            continue;
+        uniq[nuniq++] = ports[i];
+        if (probe_port(ports[i]) && nopen < 160)
+            opened[nopen++] = ports[i];
+    }
+
+    fmt_local(now, tstr, sizeof(tstr));
+    jb_puts(b, "{\"ok\":true,\"time\":");
+    jb_str(b, tstr);
+    jb_printf(b, ",\"own_port\":%d,\"expected_ports\":[", own);
+    for (i = 0; i < nexp; i++) {
+        if (i)
+            jb_putc(b, ',');
+        jb_printf(b, "%d", exp[i]);
+    }
+    jb_puts(b, "],\"open\":[");
+    for (i = 0; i < nopen; i++) {
+        if (!first)
+            jb_putc(b, ',');
+        first = 0;
+        jb_printf(b, "{\"port\":%d,\"expected\":%s}", opened[i],
+                  port_expected(opened[i], exp, nexp, own) ? "true" : "false");
+    }
+    jb_puts(b, "],\"unexpected\":[");
+    for (i = 0; i < nopen; i++) {
+        if (port_expected(opened[i], exp, nexp, own))
+            continue;
+        if (!firstu)
+            jb_putc(b, ',');
+        firstu = 0;
+        jb_printf(b, "%d", opened[i]);
+    }
+    jb_printf(b, "],\"scanned\":%d}", nuniq);
+    return b->oom ? -1 : 0;
 }

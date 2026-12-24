@@ -1,14 +1,13 @@
 #!/bin/sh
-# Host smoke test for PS5 Guard v0.2.
+# Host smoke test for PS5 Guard v0.3.
 #
 # Drives the real host binary over HTTP with curl and checks every response
 # with python3 json asserts:
 #   scan -> report -> baseline -> add/modify/delete -> scan -> report
-#   rules (known-bad / known-good), flags, counts, sha256 vs hashlib
-#   enabled toggle persistence + guard.ini other keys kept
-#   startup auto-scan semantics (enabled + baseline) and manual scan when off
-#   port fallback 59xx walk-forward behaviour, HTTP 404/405, RTL UI + HEAD
-#   autoload audit fixture (GUARD_SYSROOT) + trust-list seeds + bilingual UI
+#   auth (api_key/401/login cookie/?key=), baseline digest, config watch,
+#   rules (known-bad/known-good/local), trust accept, quarantine cycle, gate,
+#   1 GiB edges hash, watch mode, enabled toggle, auto-scan, port fallback,
+#   HTTP 404/405, autoload audit fixture, bilingual Gotham UI + HEAD
 set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -22,6 +21,7 @@ DATA="$WORK/data"
 FIX="$WORK/fix"
 SYS="$WORK/sysroot"
 PIDS=""
+KEY=""
 FAIL=0
 CHECKS=0
 
@@ -94,7 +94,7 @@ start_srv() { # <port> <log> [extra args...]
   PIDS="$PIDS $LAST_PID"
   i=0
   while [ "$i" -lt 60 ]; do
-    if curl -s --max-time 2 "http://127.0.0.1:$port/api/status" >/dev/null 2>&1; then
+    if curl -s -H "X-API-Key: $KEY" --max-time 2 "http://127.0.0.1:$port/api/auth" >/dev/null 2>&1; then
       return 0
     fi
     i=$((i + 1))
@@ -107,7 +107,7 @@ start_srv() { # <port> <log> [extra args...]
 wait_scan() { # <port> <tries> ; prints the idle status json
   port=$1; n=$2; i=0; st=""
   while [ "$i" -lt "$n" ]; do
-    st=$(curl -s --max-time 5 "http://127.0.0.1:$port/api/status" 2>/dev/null) || st=""
+    st=$(curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$port/api/status" 2>/dev/null) || st=""
     case "$st" in
       *'"scanning":false'*) printf '%s' "$st"; return 0 ;;
     esac
@@ -118,7 +118,7 @@ wait_scan() { # <port> <tries> ; prints the idle status json
 }
 
 report_epoch() { # <port>
-  curl -s --max-time 5 "http://127.0.0.1:$1/api/report" 2>/dev/null | \
+  curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$1/api/report" 2>/dev/null | \
     python3 -c 'import json,sys; print(json.load(sys.stdin).get("time_epoch", 0))' 2>/dev/null
 }
 
@@ -128,12 +128,61 @@ start_srv "$MAIN" "$WORK/server-main.log" --roots "$ROOTS" --no-autoscan || {
 }
 MAIN_PID=$LAST_PID
 
+echo "== auth: API key required on /api/* except auth/login/logout =="
+KEY=$(sed -n 's/^api_key=//p' "$DATA/guard.ini" | tr -d '\r\n')
+[ "${#KEY}" -eq 32 ] && pass "guard.ini auto-generated 32-hex api_key" || bad "api_key length (${#KEY})"
+
+AUTHJ=$(curl -sS --max-time 5 "http://127.0.0.1:$MAIN/api/auth")
+if python3 - "$AUTHJ" <<'PYA'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["ok"] is True and d["auth_required"] is True and d["authenticated"] is False, d
+PYA
+then pass "GET /api/auth (public): auth_required=true, authenticated=false"; else bad "GET /api/auth"; fi
+
+CODE=$(curl -sS --max-time 5 -o "$WORK/unauth.json" -w '%{http_code}' "http://127.0.0.1:$MAIN/api/status")
+if [ "$CODE" = "401" ] && python3 - "$WORK/unauth.json" <<'PYB'
+import json, sys
+d = json.load(open(sys.argv[1])); assert d == {"ok": False, "error": "unauthorized"}, d
+PYB
+then pass "GET /api/status without key -> 401 unauthorized"; else bad "unauth status ($CODE)"; fi
+
+CODE=$(curl -sS --max-time 5 -o "$WORK/badlogin.json" -w '%{http_code}' -H 'Content-Type: application/json' \
+       -d '{"key":"00000000000000000000000000000000"}' "http://127.0.0.1:$MAIN/api/login")
+[ "$CODE" = "401" ] && pass "POST /api/login wrong key -> 401" || bad "wrong login ($CODE)"
+
+curl -sS --max-time 5 -D "$WORK/login.hdr" -o "$WORK/login.json" -c "$WORK/cj" \
+  -H 'Content-Type: application/json' -d "{\"key\":\"$KEY\"}" "http://127.0.0.1:$MAIN/api/login" >/dev/null 2>&1
+if grep -qi '^set-cookie: guard_session=' "$WORK/login.hdr" && grep -qi 'HttpOnly' "$WORK/login.hdr" && \
+   grep -qi 'SameSite=Strict' "$WORK/login.hdr"; then
+  pass "POST /api/login -> Set-Cookie guard_session (HttpOnly, SameSite=Strict)"
+else
+  bad "login cookie headers"
+fi
+
+CODE=$(curl -sS --max-time 5 -b "$WORK/cj" -o "$WORK/cookie.json" -w '%{http_code}' "http://127.0.0.1:$MAIN/api/rules")
+if [ "$CODE" = "200" ] && python3 - "$WORK/cookie.json" <<'PYC'
+import json, sys
+d = json.load(open(sys.argv[1])); assert d["ok"] is True
+PYC
+then pass "session cookie authenticates GET /api/rules"; else bad "cookie auth ($CODE)"; fi
+
+AUTHJ2=$(curl -sS --max-time 5 -b "$WORK/cj" "http://127.0.0.1:$MAIN/api/auth")
+if python3 - "$AUTHJ2" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1]); assert d["ok"] is True and d["authenticated"] is True, d
+PY
+then pass "GET /api/auth with session cookie -> authenticated=true"; else bad "auth with cookie"; fi
+
+CODE=$(curl -sS --max-time 5 -o "$WORK/qkey.json" -w '%{http_code}' "http://127.0.0.1:$MAIN/api/rules?key=$KEY")
+[ "$CODE" = "200" ] && pass "?key= query auth works for scripts" || bad "query key auth ($CODE)"
+
 echo "== initial status =="
-ST=$(curl -s --max-time 5 "http://127.0.0.1:$MAIN/api/status")
+ST=$(curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$MAIN/api/status")
 if python3 - "$ST" "$MAIN" "$ROOTS" <<'PY'
 import json, sys
 d = json.loads(sys.argv[1]); port = int(sys.argv[2]); roots = sys.argv[3].split(",")
-assert d["ok"] is True and d["version"] == "0.2.0"
+assert d["ok"] is True and d["version"] == "0.3.0"
 assert d["enabled"] is True and d["scanning"] is False
 assert d["has_baseline"] is False and d["baseline_files"] == 0
 assert d["last_scan"]["state"] == "never"
@@ -142,11 +191,13 @@ assert d["can_baseline"] is False
 assert d["port"] == port
 assert d["roots"] == roots and len(d["roots"]) == 3
 assert d["autoscan"]["enabled"] is False
+assert d["baseline_sha256"] == "" and d["watch"]["enabled"] is False
+assert d["gate"]["enabled"] is False and d["alert"]["seq"] == 0
 PY
-then pass "initial status: defaults, port, roots"; else bad "initial status"; fi
+then pass "initial status: defaults, port, roots, watch/gate/alert fields"; else bad "initial status"; fi
 
 echo "== api errors before any scan =="
-CODE=$(curl -s -o "$WORK/out.json" -w '%{http_code}' -X POST "http://127.0.0.1:$MAIN/api/baseline")
+CODE=$(curl -s -H "X-API-Key: $KEY" -o "$WORK/out.json" -w '%{http_code}' -X POST "http://127.0.0.1:$MAIN/api/baseline")
 if [ "$CODE" = "409" ] && python3 - "$WORK/out.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
@@ -154,7 +205,7 @@ assert d["ok"] is False and d["error"] == "scan first", d
 PY
 then pass "POST /api/baseline before scan -> 409 scan first"; else bad "baseline-before-scan ($CODE)"; fi
 
-CODE=$(curl -s -o "$WORK/out.json" -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+CODE=$(curl -s -H "X-API-Key: $KEY" -o "$WORK/out.json" -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
        -d '{"enabled":"maybe"}' "http://127.0.0.1:$MAIN/api/enabled")
 if [ "$CODE" = "400" ] && python3 - "$WORK/out.json" <<'PY'
 import json, sys
@@ -164,7 +215,7 @@ PY
 then pass "POST /api/enabled invalid body -> 400"; else bad "invalid enabled body ($CODE)"; fi
 
 echo "== first scan (no baseline) =="
-CODE=$(curl -s -o "$WORK/out.json" -w '%{http_code}' -X POST "http://127.0.0.1:$MAIN/api/scan")
+CODE=$(curl -s -H "X-API-Key: $KEY" -o "$WORK/out.json" -w '%{http_code}' -X POST "http://127.0.0.1:$MAIN/api/scan")
 if [ "$CODE" = "202" ] && python3 - "$WORK/out.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
@@ -179,20 +230,20 @@ d = json.loads(sys.argv[1])
 ls = d["last_scan"]
 assert d["scanning"] is False and d["can_baseline"] is True
 assert ls["state"] == "done" and ls["error"] == "", ls
-assert ls["files"] == 3 and ls["elapsed_ms"] >= 0, ls
+assert ls["files"] == 5 and ls["elapsed_ms"] >= 0, ls
 assert d["has_baseline"] is False and d["baseline_files"] == 0
 PY
-then pass "first scan finished: state done, files=3"; else bad "first scan wait: $ST"; fi
+then pass "first scan finished: state done, files=5 (3 roots + 2 configs)"; else bad "first scan wait: $ST"; fi
 
-curl -s --max-time 5 "http://127.0.0.1:$MAIN/api/report" > "$WORK/report1.json"
+curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$MAIN/api/report" > "$WORK/report1.json"
 if python3 - "$WORK/report1.json" "$FIX" "$DATA" <<'PY'
 import json, sys, hashlib, os
 d = json.load(open(sys.argv[1])); fix = sys.argv[2]; data = sys.argv[3]
 assert d["ok"] is True and d["has_baseline"] is False and d["note"] == "no baseline yet"
 c = d["counts"]
-assert c["added"] == 3 and c["changed"] == 0 and c["removed"] == 0, c
-assert c["suspicious"] == 2 and c["files"] == 3, c
-assert len(d["added"]) == 3 and not d["changed"] and not d["removed"]
+assert c["added"] == 5 and c["changed"] == 0 and c["removed"] == 0, c
+assert c["suspicious"] == 4 and c["files"] == 5, c
+assert len(d["added"]) == 5 and not d["changed"] and not d["removed"]
 added = {os.path.basename(e["path"]): e for e in d["added"]}
 sha_a = hashlib.sha256(open(os.path.join(fix, "homebrew/a.txt"), "rb").read()).hexdigest()
 sha_f = hashlib.sha256(open(os.path.join(fix, "homebrew/fake.elf"), "rb").read()).hexdigest()
@@ -201,47 +252,55 @@ assert added["a.txt"]["flags"] == []
 assert added["a.txt"]["change"] == "added"
 assert added["fake.elf"]["sha256"] == sha_f and added["fake.elf"]["flags"] == ["elf"]
 assert "elf" in added["data.bin"]["flags"]
-assert added["fake.elf"]["big"] is False
+assert added["fake.elf"]["big"] is False and added["fake.elf"]["edges"] is False
+for cf in ("autoload.txt", "pldmgr_config.txt"):
+    assert cf in added, (cf, sorted(added))
+    assert added[cf]["flags"] == ["autoload-path", "config"], (cf, added[cf]["flags"])
 sp = {os.path.basename(e["path"]) for e in d["suspicious"]}
-assert sp == {"fake.elf", "data.bin"}, sp
+assert sp == {"fake.elf", "data.bin", "autoload.txt", "pldmgr_config.txt"}, sp
 assert all(e["change"] == "added" for e in d["suspicious"])
+assert [os.path.basename(e["path"]) for e in d["added"]] == ["a.txt", "fake.elf", "data.bin", "autoload.txt", "pldmgr_config.txt"], [e["path"] for e in d["added"]]
 assert json.load(open(os.path.join(data, "report.json"))) == d, "GET report != report.json"
 PY
-then pass "first report: no-baseline note, added=3, sha256 matches hashlib, elf flags"; else bad "first report"; fi
+then pass "first report: added=5 (incl. 2 configs, flagged config), suspicious=4, sha256 vs hashlib"; else bad "first report"; fi
 
 echo "== baseline =="
-CODE=$(curl -s -o "$WORK/base1.json" -w '%{http_code}' -X POST "http://127.0.0.1:$MAIN/api/baseline")
+CODE=$(curl -s -H "X-API-Key: $KEY" -o "$WORK/base1.json" -w '%{http_code}' -X POST "http://127.0.0.1:$MAIN/api/baseline")
 if [ "$CODE" = "200" ] && python3 - "$WORK/base1.json" "$DATA" "$FIX" <<'PY'
 import json, sys, os, hashlib
 r = json.load(open(sys.argv[1])); data = sys.argv[2]; fix = sys.argv[3]
-assert r["ok"] is True and r["files"] == 3 and r["time_epoch"] > 0, r
+assert r["ok"] is True and r["files"] == 5 and r["time_epoch"] > 0, r
 assert isinstance(r["time"], str) and len(r["time"]) >= 19
-b = json.load(open(os.path.join(data, "baseline.json")))
-assert isinstance(b["time"], str) and len(b["files"]) == 3
+raw = open(os.path.join(data, "baseline.json"), "rb").read()
+assert r["sha256"] == hashlib.sha256(raw).hexdigest(), (r.get("sha256"), len(raw))
+b = json.loads(raw)
+assert isinstance(b["time"], str) and len(b["files"]) == 5
 for e in b["files"]:
-    assert {"path", "size", "mtime", "sha256"} <= set(e), e
+    assert {"path", "size", "mtime", "sha256", "cfg", "edges"} <= set(e), e
 by = {os.path.basename(e["path"]): e for e in b["files"]}
 sha_a = hashlib.sha256(open(os.path.join(fix, "homebrew/a.txt"), "rb").read()).hexdigest()
 assert by["a.txt"]["sha256"] == sha_a
 assert by["fake.elf"]["size"] == 8
+assert by["autoload.txt"]["cfg"] == 1 and by["pldmgr_config.txt"]["cfg"] == 1
 PY
-then pass "POST /api/baseline -> 200 {ok, files:3, time}; baseline.json written"; else bad "baseline create ($CODE)"; fi
+then pass "POST /api/baseline -> 200 files=5 + sha256 == sha256(baseline.json); cfg entries"; else bad "baseline create ($CODE)"; fi
 
-ST=$(curl -s --max-time 5 "http://127.0.0.1:$MAIN/api/status")
+ST=$(curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$MAIN/api/status")
 if python3 - "$ST" "$WORK/base1.json" <<'PY'
 import json, sys
 d = json.loads(sys.argv[1]); r = json.load(open(sys.argv[2]))
-assert d["has_baseline"] is True and d["baseline_files"] == 3
+assert d["has_baseline"] is True and d["baseline_files"] == 5
 assert d["baseline_epoch"] == r["time_epoch"] and d["baseline_time"] == r["time"]
+assert d["baseline_sha256"] == r["sha256"] and len(d["baseline_sha256"]) == 64
 assert d["can_baseline"] is True
 PY
-then pass "status after baseline: has_baseline, baseline_files=3"; else bad "status after baseline"; fi
+then pass "status after baseline: has_baseline, baseline_files=5, baseline_sha256"; else bad "status after baseline"; fi
 
 echo "== enabled toggle persists in guard.ini =="
 printf '\n# custom comment kept by ps5-guard\ncustom_key=keepme\n' >> "$DATA/guard.ini"
-CODE=$(curl -s -o "$WORK/off.json" -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+CODE=$(curl -s -H "X-API-Key: $KEY" -o "$WORK/off.json" -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
        -d '{"enabled":false}' "http://127.0.0.1:$MAIN/api/enabled")
-ST=$(curl -s --max-time 5 "http://127.0.0.1:$MAIN/api/status")
+ST=$(curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$MAIN/api/status")
 if [ "$CODE" = "200" ] && python3 - "$WORK/off.json" "$ST" "$DATA/guard.ini" "$ROOTS" "$MAIN" <<'PY'
 import json, re, sys
 r = json.load(open(sys.argv[1])); st = json.loads(sys.argv[2]); ini = open(sys.argv[3]).read()
@@ -256,9 +315,9 @@ assert re.search(r"^custom_key=keepme$", ini, re.M), ini
 PY
 then pass "POST /api/enabled false -> 200, status + guard.ini updated, other keys kept"; else bad "enabled false persistence ($CODE)"; fi
 
-CODE=$(curl -s -o "$WORK/on.json" -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+CODE=$(curl -s -H "X-API-Key: $KEY" -o "$WORK/on.json" -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
        -d '{"enabled":true}' "http://127.0.0.1:$MAIN/api/enabled")
-ST=$(curl -s --max-time 5 "http://127.0.0.1:$MAIN/api/status")
+ST=$(curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$MAIN/api/status")
 if [ "$CODE" = "200" ] && python3 - "$WORK/on.json" "$ST" "$DATA/guard.ini" <<'PY'
 import json, re, sys
 r = json.load(open(sys.argv[1])); st = json.loads(sys.argv[2]); ini = open(sys.argv[3]).read()
@@ -269,7 +328,7 @@ PY
 then pass "POST /api/enabled true -> 200, guard.ini enabled=1"; else bad "enabled true persistence ($CODE)"; fi
 
 echo "== autoload audit (GUARD_SYSROOT fixture) =="
-curl -s --max-time 5 "http://127.0.0.1:$MAIN/api/autoload" > "$WORK/autoload.json"
+curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$MAIN/api/autoload" > "$WORK/autoload.json"
 if python3 - "$WORK/autoload.json" "$SYS" <<'PY'
 import json, sys, hashlib, os
 d = json.load(open(sys.argv[1])); sysroot = sys.argv[2]
@@ -312,7 +371,7 @@ for line in open(sys.argv[1], encoding="utf-8"):
 print(n)
 PY
 )
-curl -s --max-time 5 "http://127.0.0.1:$MAIN/api/rules" > "$WORK/rules.json"
+curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$MAIN/api/rules" > "$WORK/rules.json"
 if [ "$SEED_GOOD" -ge 4 ] && cmp -s "$DATA/rules/known_good.txt" "$ROOT/rules/known_good.txt" && \
    cmp -s "$DATA/rules/known_bad.txt" "$ROOT/rules/known_bad.txt" && \
    python3 - "$WORK/rules.json" "$SEED_GOOD" "$DATA" <<'PY'
@@ -323,20 +382,24 @@ assert d["known_good"] >= 4 and d["known_bad"] == 0, d
 assert isinstance(d["updated"], str) and len(d["updated"]) >= 10, d["updated"]
 assert d["paths"]["known_good"] == data + "/rules/known_good.txt", d["paths"]
 assert d["paths"]["known_bad"] == data + "/rules/known_bad.txt", d["paths"]
+assert d["local_good"] == 0 and d["local_bad"] == 0, d
+assert d["paths"]["local_good"] == data + "/rules/local_good.txt", d["paths"]
+assert d["files"]["local_good"] is None and d["files"]["local_bad"] is None
 PY
-then pass "seed rules written on first run; GET /api/rules counts ($SEED_GOOD known-good), updated, paths"; else bad "trust-list seed / rules API"; fi
+then pass "seed rules written on first run; GET /api/rules counts ($SEED_GOOD known-good), local=0, updated, paths"; else bad "trust-list seed / rules API"; fi
 
-echo "== change the filesystem + rules, second scan =="
+echo "== change the filesystem + config + rules, second scan =="
 printf '\177ELF\002\001\001\000' > "$FIX/payloads/new.elf"
 printf 'more-bytes-appended\n' >> "$FIX/homebrew/fake.elf"
 rm -f "$FIX/homebrew/sub/dir/data.bin"
+printf 'AUTOLOAD_ENABLED=true\nAUTOLOAD_DELAY=4\n' > "$SYS/data/pldmgr/pldmgr_config.txt"
 NEW_SHA=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$FIX/payloads/new.elf")
 FAKE_SHA=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$FIX/homebrew/fake.elf")
 mkdir -p "$DATA/rules"
 printf '# known-bad test rule\n%s  new.elf\n' "$NEW_SHA" > "$DATA/rules/known_bad.txt"
 printf '%s\n' "$FAKE_SHA" > "$DATA/rules/known_good.txt"
 
-CODE=$(curl -s -o "$WORK/out.json" -w '%{http_code}' -X POST "http://127.0.0.1:$MAIN/api/scan")
+CODE=$(curl -s -H "X-API-Key: $KEY" -o "$WORK/out.json" -w '%{http_code}' -X POST "http://127.0.0.1:$MAIN/api/scan")
 [ "$CODE" = "202" ] && pass "second POST /api/scan -> 202" || bad "second scan start ($CODE)"
 
 ST=$(wait_scan "$MAIN" 100) || ST=""
@@ -346,51 +409,56 @@ d = json.loads(sys.argv[1])
 ls = d["last_scan"]
 assert d["scanning"] is False and d["can_baseline"] is True
 assert ls["state"] == "done" and ls["error"] == "", ls
-assert ls["files"] == 3, ls
-assert d["has_baseline"] is True and d["baseline_files"] == 3
+assert ls["files"] == 5, ls
+assert d["has_baseline"] is True and d["baseline_files"] == 5
 PY
-then pass "second scan finished: files=3, baseline still loaded"; else bad "second scan wait: $ST"; fi
+then pass "second scan finished: files=5, baseline still loaded"; else bad "second scan wait: $ST"; fi
 
-curl -s --max-time 5 "http://127.0.0.1:$MAIN/api/report" > "$WORK/report2.json"
+curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$MAIN/api/report" > "$WORK/report2.json"
 if python3 - "$WORK/report2.json" "$DATA" "$NEW_SHA" "$FAKE_SHA" <<'PY'
 import json, sys, os
 d = json.load(open(sys.argv[1])); data = sys.argv[2]; new_sha = sys.argv[3]; fake_sha = sys.argv[4]
 c = d["counts"]
-assert c == {"added": 1, "changed": 1, "removed": 1, "suspicious": 2, "files": 3}, c
+assert c == {"added": 1, "changed": 2, "removed": 1, "suspicious": 3, "files": 5}, c
 assert d["has_baseline"] is True and "note" not in d
-assert d["files"] == 3 and len(d["added"]) == 1 and len(d["changed"]) == 1 and len(d["removed"]) == 1
+assert d["files"] == 5 and len(d["added"]) == 1 and len(d["changed"]) == 2 and len(d["removed"]) == 1
 
 a = d["added"][0]
 assert a["path"].endswith("/payloads/new.elf") and a["change"] == "added", a
 assert a["flags"] == ["elf", "autoload-path", "known-bad"], a["flags"]
 assert a["sha256"] == new_sha
 
-ch = d["changed"][0]
-assert ch["path"].endswith("/homebrew/fake.elf") and ch["change"] == "changed", ch
-assert ch["flags"] == ["elf", "known-good"], ch["flags"]
-assert ch["sha256"] == fake_sha and ch["prev"]["sha256"] != ch["sha256"]
-assert ch["prev"]["size"] == 8 and ch["size"] > 8, ch
+ch = {os.path.basename(e["path"]): e for e in d["changed"]}
+assert set(ch) == {"fake.elf", "pldmgr_config.txt"}, sorted(ch)
+f = ch["fake.elf"]
+assert f["change"] == "changed" and f["flags"] == ["elf", "known-good"], f["flags"]
+assert f["sha256"] == fake_sha and f["prev"]["sha256"] != f["sha256"]
+assert f["prev"]["size"] == 8 and f["size"] > 8, f
+pc = ch["pldmgr_config.txt"]
+assert pc["change"] == "changed" and pc["flags"] == ["autoload-path", "config"], pc["flags"]
+assert pc["sha256"] != pc["prev"]["sha256"] and pc["size"] == pc["prev"]["size"]
 
 rm = d["removed"][0]
 assert rm["path"].endswith("/sub/dir/data.bin") and rm["change"] == "removed", rm
 assert "elf" in rm["flags"]
 
 s = d["suspicious"]
-assert [os.path.basename(e["path"]) for e in s] == ["new.elf", "fake.elf"], [e["path"] for e in s]
+assert [os.path.basename(e["path"]) for e in s] == ["new.elf", "pldmgr_config.txt", "fake.elf"], [e["path"] for e in s]
 assert s[0]["change"] == "added" and s[0]["sha256"] == new_sha
 assert "elf" in s[0]["flags"] and "autoload-path" in s[0]["flags"] and "known-bad" in s[0]["flags"]
-assert s[1]["change"] == "changed" and s[1]["sha256"] == fake_sha
-assert "elf" in s[1]["flags"] and "known-good" in s[1]["flags"]
+assert s[1]["change"] == "changed" and s[1]["flags"] == ["autoload-path", "config"]
+assert s[2]["change"] == "changed" and s[2]["sha256"] == fake_sha
+assert "elf" in s[2]["flags"] and "known-good" in s[2]["flags"]
 assert all("size" in e and "flags" in e and "path" in e for e in s)
 assert all(not e["path"].endswith("data.bin") for e in s), "removed file must not be suspicious"
 
 disk = json.load(open(os.path.join(data, "report.json")))
 assert disk["counts"] == c and disk["suspicious"] == s
 PY
-then pass "report: added=1 changed=1 removed=1 suspicious=2 (+rules, prev, order)"; else bad "second report"; fi
+then pass "report: added=1 changed=2 removed=1 suspicious=3 (config change flagged, known-bad first)"; else bad "second report"; fi
 
 echo "== trust lists: reload after edits =="
-CODE=$(curl -s -o "$WORK/reload.json" -w '%{http_code}' -X POST "http://127.0.0.1:$MAIN/api/rules/reload")
+CODE=$(curl -s -H "X-API-Key: $KEY" -o "$WORK/reload.json" -w '%{http_code}' -X POST "http://127.0.0.1:$MAIN/api/rules/reload")
 if [ "$CODE" = "200" ] && python3 - "$WORK/reload.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
@@ -399,8 +467,42 @@ assert isinstance(d["updated"], str) and len(d["updated"]) >= 10, d["updated"]
 PY
 then pass "POST /api/rules/reload -> 200, re-reads edited rules (known_good=1, known_bad=1)"; else bad "rules reload ($CODE)"; fi
 
+echo "== local trust accept (rules/local_good.txt) =="
+CODE=$(curl -s -H "X-API-Key: $KEY" -o "$WORK/trust.json" -w '%{http_code}' -H 'Content-Type: application/json' \
+       -d "{\"sha256\":\"$FAKE_SHA\",\"verdict\":\"good\",\"name\":\"fake.elf\"}" -X POST "http://127.0.0.1:$MAIN/api/trust")
+if [ "$CODE" = "200" ] && python3 - "$WORK/trust.json" "$DATA" "$FAKE_SHA" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); data = sys.argv[2]; sha = sys.argv[3]
+assert d["ok"] is True and d["added"] is True and d["verdict"] == "good" and d["sha256"] == sha, d
+txt = open(data + "/rules/local_good.txt").read()
+assert sha in txt and "fake.elf" in txt, txt
+PY
+then pass "POST /api/trust -> writes rules/local_good.txt (added=true)"; else bad "trust add ($CODE)"; fi
+
+CODE=$(curl -s -H "X-API-Key: $KEY" -o "$WORK/trust2.json" -w '%{http_code}' -H 'Content-Type: application/json' \
+       -d "{\"sha256\":\"$FAKE_SHA\",\"verdict\":\"good\"}" -X POST "http://127.0.0.1:$MAIN/api/trust")
+if [ "$CODE" = "200" ] && python3 - "$WORK/trust2.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); assert d["ok"] is True and d["added"] is False, d
+PY
+then pass "POST /api/trust duplicate -> added=false"; else bad "trust duplicate ($CODE)"; fi
+
+curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$MAIN/api/rules" > "$WORK/rules2.json"
+if python3 - "$WORK/rules2.json" "$DATA" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); data = sys.argv[2]
+assert d["known_good"] == 1 and d["local_good"] == 1 and d["local_bad"] == 0, d
+assert d["files"]["local_good"]["exists"] is True, d["files"]
+assert d["paths"]["local_good"] == data + "/rules/local_good.txt", d["paths"]
+PY
+then pass "GET /api/rules: local_good=1 reported (union stays 1)"; else bad "rules after trust"; fi
+
+CODE=$(curl -s -H "X-API-Key: $KEY" -o "$WORK/badtrust.json" -w '%{http_code}' -H 'Content-Type: application/json' \
+       -d '{"sha256":"not-a-hash","verdict":"good"}' -X POST "http://127.0.0.1:$MAIN/api/trust")
+[ "$CODE" = "400" ] && pass "POST /api/trust invalid sha256 -> 400" || bad "trust invalid ($CODE)"
+
 echo "== HTTP edge cases + embedded UI =="
-CODE=$(curl -s -o "$WORK/out.json" -w '%{http_code}' "http://127.0.0.1:$MAIN/api/nope")
+CODE=$(curl -s -H "X-API-Key: $KEY" -o "$WORK/out.json" -w '%{http_code}' "http://127.0.0.1:$MAIN/api/nope")
 if [ "$CODE" = "404" ] && python3 - "$WORK/out.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
@@ -408,11 +510,11 @@ assert d["ok"] is False and "error" in d
 PY
 then pass "unknown /api -> 404 JSON"; else bad "unknown api ($CODE)"; fi
 
-CODE=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$MAIN/api/scan")
+CODE=$(curl -s -H "X-API-Key: $KEY" -o /dev/null -w '%{http_code}' "http://127.0.0.1:$MAIN/api/scan")
 [ "$CODE" = "405" ] && pass "GET /api/scan -> 405" || bad "GET /api/scan ($CODE)"
 
-curl -s -I --max-time 5 "http://127.0.0.1:$MAIN/" > "$WORK/head.txt"
-curl -s --max-time 5 "http://127.0.0.1:$MAIN/" > "$WORK/index.html"
+curl -s -H "X-API-Key: $KEY" -I --max-time 5 "http://127.0.0.1:$MAIN/" > "$WORK/head.txt"
+curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$MAIN/" > "$WORK/index.html"
 if python3 - "$WORK/head.txt" "$WORK/index.html" <<'PY'
 import re, sys
 head = open(sys.argv[1], encoding="utf-8", errors="replace").read()
@@ -421,16 +523,22 @@ assert head.startswith("HTTP/1.1 200"), head
 assert "Content-Type: text/html; charset=utf-8" in head
 m = re.search(r"Content-Length: (\d+)", head, re.I)
 assert m and int(m.group(1)) == len(body.encode("utf-8")), (m.group(1) if m else None, len(body))
-assert '<html lang="ar" dir="rtl">' in body
+assert '<html lang="ar" dir="rtl" data-theme="gotham">' in body
 assert "PS5 Guard" in body
 for label in ("ON — الحماية شغّالة", "OFF — الحماية متوقفة",
               "الحماية متوقفة — الكونسول غير مراقب الآن",
               "افحص الآن", "تعيين كلقطة أساس", "وأكثر",
-              "ملفات مشبوهة", "جديد", "معدّل", "محذوف", "مشبوه"):
+              "ملفات مشبوهة", "جديد", "معدّل", "محذوف", "مشبوه",
+              "نشرة شرطة جوثام", "العزل", "الحماية المتقدمة",
+              "بصمة اللقطة", "دخول محطة الحراسة", "اعتماد البصمة",
+              "افحص المنافذ", "ملفات الإعدادات"):
     assert label in body, label
-assert "https://" not in body and "<script src" not in body and "<link" not in body
+assert "https://" not in body and "http://" not in body and "<script src" not in body
+assert '<link rel="icon" type="image/png" href="data:image/png;base64,' in body
+assert "data:image/png;base64," in body.split("<body", 1)[1]
+assert "bulletinText" in body and "loginOverlay" in body
 PY
-then pass "GET / serves RTL Arabic UI; HEAD Content-Length matches body; no external assets"; else bad "UI / HEAD check"; fi
+then pass "GET / serves RTL Arabic Gotham UI (embedded logo); HEAD length matches; no external assets"; else bad "UI / HEAD check"; fi
 
 echo "== bilingual UI strings =="
 if python3 - "$WORK/index.html" <<'PY'
@@ -440,10 +548,124 @@ for s in ("Protection is OFF", "Protection is ON", "الحماية متوقفة"
           "ON — protection is active", "OFF — protection is off",
           "Autoload", "الأوتولود", "Trust lists", "قواعد الثقة",
           "Known good", "موثوق", "known bad", "خبيث معروف",
-          'data-lang="en"', "guard_lang", "navigator.language"):
+          'data-lang="en"', "guard_lang", "navigator.language",
+          "GCPD BULLETIN", "Gotham", "Guard station login",
+          "Quarantine", "Advanced protection", "Anchor fingerprint",
+          "Auto watch", "Autoload gate", "Local port check",
+          "guard_anchor_v1", "guard_theme", "prefers-reduced-motion",
+          "document.documentElement", "data-theme"):
     assert s in body, s
 PY
-then pass "embedded UI carries Arabic + English text, lang switch and guard_lang storage"; else bad "bilingual UI strings"; fi
+then pass "embedded UI carries AR+EN Gotham/Clean text, anchor/theme keys, reduced-motion CSS"; else bad "bilingual UI strings"; fi
+
+echo "== quarantine: move/list/restore, delete, path safety =="
+QELF="$FIX/payloads/new.elf"
+cp "$QELF" "$WORK/new.elf.bak"
+CODE=$(curl -s -H "X-API-Key: $KEY" -o "$WORK/out.json" -w '%{http_code}' -H 'Content-Type: application/json' \
+       -d "{\"path\":\"$QELF\"}" -X POST "http://127.0.0.1:$MAIN/api/quarantine")
+if [ "$CODE" = "200" ] && [ ! -e "$QELF" ]; then pass "POST /api/quarantine moved new.elf out of payloads"; else bad "quarantine move ($CODE)"; fi
+ST=$(wait_scan "$MAIN" 100) || ST=""
+curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$MAIN/api/quarantine" > "$WORK/q1.json"
+QID=$(python3 - "$WORK/q1.json" "$QELF" "$NEW_SHA" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); path = sys.argv[2]; sha = sys.argv[3]
+assert d["ok"] is True and d["count"] == 1, d
+it = d["items"][0]
+assert it["path"] == path and it["sha256"] == sha and it["reason"] == "manual", it
+print(it["id"])
+PY
+) || QID=""
+if [ -n "$QID" ]; then pass "GET /api/quarantine lists 1 item (path, sha256, reason, id)"; else bad "quarantine list"; fi
+QDIR="$DATA/quarantine/$QID"
+if [ -f "$QDIR/file" ] && [ -f "$QDIR/meta.json" ] && cmp -s "$QDIR/file" "$WORK/new.elf.bak"; then
+  pass "quarantine entry stores meta.json + identical file bytes"
+else
+  bad "quarantine entry files"
+fi
+
+CODE=$(curl -s -H "X-API-Key: $KEY" -o "$WORK/out.json" -w '%{http_code}' -H 'Content-Type: application/json' \
+       -d "{\"id\":\"$QID\"}" -X POST "http://127.0.0.1:$MAIN/api/quarantine/restore")
+if [ "$CODE" = "200" ] && [ -f "$QELF" ]; then pass "POST /api/quarantine/restore -> new.elf back in payloads"; else bad "quarantine restore ($CODE)"; fi
+ST=$(wait_scan "$MAIN" 100) || ST=""
+QCNT=$(curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$MAIN/api/quarantine" | python3 -c 'import json,sys; print(json.load(sys.stdin)["count"])')
+[ "$QCNT" = "0" ] && pass "quarantine list is empty after restore" || bad "quarantine count after restore ($QCNT)"
+
+printf 'q\n' > "$FIX/homebrew/qtest.bin"
+curl -s -H "X-API-Key: $KEY" -o "$WORK/out.json" -w '%{http_code}' -H 'Content-Type: application/json' \
+  -d "{\"path\":\"$FIX/homebrew/qtest.bin\"}" -X POST "http://127.0.0.1:$MAIN/api/quarantine" > /dev/null
+ST=$(wait_scan "$MAIN" 100) || ST=""
+QID2=$(curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$MAIN/api/quarantine" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["items"][0]["id"] if d["count"]==1 and d["items"][0]["name"]=="qtest.bin" else "")')
+CODE=$(curl -s -H "X-API-Key: $KEY" -o "$WORK/out.json" -w '%{http_code}' -H 'Content-Type: application/json' \
+       -d "{\"id\":\"$QID2\"}" -X POST "http://127.0.0.1:$MAIN/api/quarantine/delete")
+if [ "$CODE" = "200" ] && [ ! -e "$FIX/homebrew/qtest.bin" ] && [ ! -e "$DATA/quarantine/$QID2" ]; then
+  pass "POST /api/quarantine/delete removes the entry permanently"
+else
+  bad "quarantine delete ($CODE)"
+fi
+
+CODE=$(curl -s -H "X-API-Key: $KEY" -o "$WORK/out.json" -w '%{http_code}' -H 'Content-Type: application/json' \
+       -d '{"path":"/etc/passwd"}' -X POST "http://127.0.0.1:$MAIN/api/quarantine")
+if [ "$CODE" = "400" ] && python3 - "$WORK/out.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); assert d["ok"] is False and d["error"] == "path is outside the scan roots", d
+PY
+then pass "POST /api/quarantine rejects a path outside the scan roots -> 400"; else bad "quarantine path safety ($CODE)"; fi
+
+echo "== autoload gate: new unverified payload is quarantined before the report =="
+CODE=$(curl -s -H "X-API-Key: $KEY" -o "$WORK/basepregate.json" -w '%{http_code}' -X POST "http://127.0.0.1:$MAIN/api/baseline")
+if [ "$CODE" = "200" ] && python3 - "$WORK/basepregate.json" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1])); assert r["ok"] is True and r["files"] == 5, r
+PY
+then pass "pre-gate baseline -> files=5"; else bad "pre-gate baseline ($CODE)"; fi
+
+CODE=$(curl -s -H "X-API-Key: $KEY" -o "$WORK/out.json" -w '%{http_code}' -H 'Content-Type: application/json' \
+       -d '{"enabled":true}' -X POST "http://127.0.0.1:$MAIN/api/gate")
+if [ "$CODE" = "200" ] && grep -q '^gate=1$' "$DATA/guard.ini"; then pass "POST /api/gate enabled=true -> 200 and gate=1 persisted"; else bad "gate toggle ($CODE)"; fi
+
+printf '\177ELF\002\001\001\000gated' > "$FIX/payloads/gated.elf"
+CODE=$(curl -s -H "X-API-Key: $KEY" -o "$WORK/out.json" -w '%{http_code}' -X POST "http://127.0.0.1:$MAIN/api/scan")
+ST=$(wait_scan "$MAIN" 100) || ST=""
+curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$MAIN/api/report" > "$WORK/report-gate.json"
+if [ "$CODE" = "202" ] && [ ! -e "$FIX/payloads/gated.elf" ] && python3 - "$WORK/report-gate.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["files"] == 5, d["files"]
+assert d["counts"] == {"added": 0, "changed": 0, "removed": 0, "suspicious": 0, "files": 5}, d["counts"]
+g = d.get("gated", [])
+assert len(g) == 1 and g[0]["path"].endswith("/payloads/gated.elf") and g[0]["id"], g
+PY
+then pass "gate scan: gated.elf quarantined, report counts clean, gated[] lists it"; else bad "gate scan report"; fi
+
+curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$MAIN/api/quarantine" > "$WORK/qgate.json"
+if python3 - "$WORK/qgate.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["count"] == 1 and d["items"][0]["reason"] == "gate" and d["items"][0]["name"] == "gated.elf", d
+PY
+then pass "quarantine shows gated.elf with reason=gate"; else bad "gate quarantine entry"; fi
+
+ST=$(curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$MAIN/api/status")
+if python3 - "$ST" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["gate"]["enabled"] is True
+assert d["alert"]["kind"] == "gate" and d["alert"]["seq"] >= 1 and d["alert"]["count"] == 1, d["alert"]
+PY
+then pass "status: gate enabled + alert raised (kind=gate)"; else bad "gate alert status"; fi
+
+echo "== localhost port probe =="
+curl -s -H "X-API-Key: $KEY" --max-time 10 "http://127.0.0.1:$MAIN/api/ports" > "$WORK/ports.json"
+if python3 - "$WORK/ports.json" "$MAIN" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); own = int(sys.argv[2])
+assert d["ok"] is True and d["own_port"] == own, d.get("own_port")
+assert d["scanned"] > 40, d["scanned"]
+o = {x["port"]: x for x in d["open"]}
+assert own in o and o[own]["expected"] is True, d["open"]
+assert all(p not in d["unexpected"] for p in o if o[p]["expected"])
+PY
+then pass "GET /api/ports: own port detected open+expected, scanned>40"; else bad "port probe"; fi
 
 echo "== port fallback (MAIN busy -> FALLBACK) =="
 GUARD_DATA="$DATA" GUARD_SYSROOT="$SYS" "$BIN" --port "$MAIN" --bind 127.0.0.1 --no-autoscan --roots "$ROOTS" \
@@ -451,7 +673,7 @@ GUARD_DATA="$DATA" GUARD_SYSROOT="$SYS" "$BIN" --port "$MAIN" --bind 127.0.0.1 -
 FB_PID=$!
 PIDS="$PIDS $FB_PID"
 sleep 0.8
-FB=$(curl -s --max-time 5 "http://127.0.0.1:$FALLBACK/api/status")
+FB=$(curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$FALLBACK/api/status")
 if python3 - "$FB" "$FALLBACK" <<'PY'
 import json, sys
 d = json.loads(sys.argv[1])
@@ -469,15 +691,15 @@ fi
 kill "$FB_PID" 2>/dev/null
 
 echo "== re-baseline then auto-scan on startup =="
-CODE=$(curl -s -o "$WORK/base2.json" -w '%{http_code}' -X POST "http://127.0.0.1:$MAIN/api/baseline")
+CODE=$(curl -s -H "X-API-Key: $KEY" -o "$WORK/base2.json" -w '%{http_code}' -X POST "http://127.0.0.1:$MAIN/api/baseline")
 if [ "$CODE" = "200" ] && python3 - "$WORK/base2.json" <<'PY'
 import json, sys
 r = json.load(open(sys.argv[1]))
-assert r["ok"] is True and r["files"] == 3 and r["time_epoch"] > 0
+assert r["ok"] is True and r["files"] == 5 and r["time_epoch"] > 0
 PY
 then
   REBASE_EPOCH=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["time_epoch"])' "$WORK/base2.json")
-  pass "re-baseline after changes -> 200, files=3"
+  pass "re-baseline after changes -> 200, files=5"
 else
   REBASE_EPOCH=0
   bad "re-baseline ($CODE)"
@@ -497,7 +719,7 @@ if start_srv "$AUTO" "$WORK/server-auto.log" --roots "$ROOTS" --autoscan-delay-m
     sleep 0.1
   done
   ST=$(wait_scan "$AUTO" 50) || ST=""
-  curl -s --max-time 5 "http://127.0.0.1:$AUTO/api/report" > "$WORK/report-auto.json"
+  curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$AUTO/api/report" > "$WORK/report-auto.json"
   if [ -n "$NEW_EP" ] && [ "$NEW_EP" -gt "$PREV_EPOCH" ] 2>/dev/null && python3 - "$WORK/report-auto.json" "$ST" "$REBASE_EPOCH" "$PREV_EPOCH" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1])); st = json.loads(sys.argv[2])
@@ -505,7 +727,7 @@ base_epoch = int(sys.argv[3]); prev = int(sys.argv[4])
 assert d["has_baseline"] is True and d["baseline_epoch"] == base_epoch
 assert d["time_epoch"] > prev, (d["time_epoch"], prev)
 c = d["counts"]
-assert c == {"added": 0, "changed": 0, "removed": 0, "suspicious": 0, "files": 3}, c
+assert c == {"added": 0, "changed": 0, "removed": 0, "suspicious": 0, "files": 5}, c
 assert st["scanning"] is False and st["last_scan"]["state"] == "done"
 assert st["last_scan"]["time_epoch"] == d["time_epoch"]
 assert st["can_baseline"] is True
@@ -522,18 +744,18 @@ else
 fi
 
 echo "== enabled=0: no auto-scan; manual scan still works =="
-CODE=$(curl -s -o "$WORK/out.json" -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+CODE=$(curl -s -H "X-API-Key: $KEY" -o "$WORK/out.json" -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
        -d '{"enabled":false}' "http://127.0.0.1:$AUTO/api/enabled")
 [ "$CODE" = "200" ] && pass "toggle enabled=false on auto server" || bad "toggle off before restart ($CODE)"
 AUTO_EP=$(report_epoch "$AUTO")
 kill "$AUTO_PID" 2>/dev/null
 sleep 0.25
 
-if start_srv "$OFF" "$WORK/server-off.log" --roots "$ROOTS" --autoscan-delay-ms 200; then
+if start_srv "$OFF" "$WORK/server-off.log" --roots "$ROOTS" --autoscan-delay-ms 200 --watch-interval 1; then
   OFF_PID=$LAST_PID
   sleep 1.3
   OFF_EP=$(report_epoch "$OFF")
-  ST=$(curl -s --max-time 5 "http://127.0.0.1:$OFF/api/status")
+  ST=$(curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$OFF/api/status")
   if [ "$OFF_EP" = "$AUTO_EP" ] && python3 - "$ST" "$AUTO_EP" <<'PY'
 import json, sys
 d = json.loads(sys.argv[1]); auto_ep = int(sys.argv[2])
@@ -552,11 +774,11 @@ PY
     bad "enabled=0: unexpected auto-scan behaviour"
   fi
 
-  CODE=$(curl -s -o "$WORK/out.json" -w '%{http_code}' -X POST "http://127.0.0.1:$OFF/api/scan")
+  CODE=$(curl -s -H "X-API-Key: $KEY" -o "$WORK/out.json" -w '%{http_code}' -X POST "http://127.0.0.1:$OFF/api/scan")
   [ "$CODE" = "202" ] && pass "manual POST /api/scan while disabled -> 202" || bad "manual scan while disabled ($CODE)"
   ST=$(wait_scan "$OFF" 100) || ST=""
   MAN_EP=$(report_epoch "$OFF")
-  curl -s --max-time 5 "http://127.0.0.1:$OFF/api/report" > "$WORK/report-off.json"
+  curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$OFF/api/report" > "$WORK/report-off.json"
   if python3 - "$ST" "$WORK/report-off.json" "$AUTO_EP" "$OFF" <<'PY'
 import json, sys
 st = json.loads(sys.argv[1]); rep = json.load(open(sys.argv[2]))
@@ -564,41 +786,91 @@ auto_ep = int(sys.argv[3]); port = int(sys.argv[4])
 assert st["enabled"] is False, "enabled must stay false"
 assert st["scanning"] is False and st["last_scan"]["state"] == "done"
 assert st["last_scan"]["time_epoch"] > auto_ep, (st["last_scan"]["time_epoch"], auto_ep)
-assert st["last_scan"]["files"] == 3
+assert st["last_scan"]["files"] == 5
 assert st["port"] == port
 assert rep["time_epoch"] > auto_ep
 c = rep["counts"]
-assert c == {"added": 0, "changed": 0, "removed": 0, "suspicious": 0, "files": 3}, c
+assert c == {"added": 0, "changed": 0, "removed": 0, "suspicious": 0, "files": 5}, c
 PY
   then pass "disabled server manual scan completes; state stays enabled=false"; else bad "manual scan while disabled report"; fi
 
-  echo "== big file (>128 MiB) is marked big and not hashed =="
+  echo "== big file (>1 GiB): edges hash (first 16 MiB + last 16 MiB) =="
   python3 - "$FIX/homebrew/huge.bin" <<'PY'
 import sys
 f = open(sys.argv[1], "wb")
-f.truncate(128 * 1024 * 1024 + 1)   # sparse 129 MiB file, no disk use
+f.truncate(1024 * 1024 * 1024 + 1)   # sparse 1 GiB + 1 byte file, no disk use
 f.close()
 PY
-  CODE=$(curl -s -o "$WORK/out.json" -w '%{http_code}' -X POST "http://127.0.0.1:$OFF/api/scan")
+  CODE=$(curl -s -H "X-API-Key: $KEY" -o "$WORK/out.json" -w '%{http_code}' -X POST "http://127.0.0.1:$OFF/api/scan")
   ST=$(wait_scan "$OFF" 100) || ST=""
-  curl -s --max-time 5 "http://127.0.0.1:$OFF/api/report" > "$WORK/report-big.json"
+  curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$OFF/api/report" > "$WORK/report-big.json"
   if [ "$CODE" = "202" ] && python3 - "$WORK/report-big.json" "$ST" <<'PY'
-import json, sys, os
+import json, sys, hashlib
 d = json.load(open(sys.argv[1])); st = json.loads(sys.argv[2])
-assert d["files"] == 4, d["files"]
+assert d["files"] == 6, d["files"]
 c = d["counts"]
-assert c == {"added": 1, "changed": 0, "removed": 0, "suspicious": 1, "files": 4}, c
+assert c == {"added": 1, "changed": 0, "removed": 0, "suspicious": 1, "files": 6}, c
 a = d["added"][0]
 assert a["path"].endswith("/homebrew/huge.bin"), a["path"]
-assert a["big"] is True and a["sha256"] == "", a
-assert a["size"] == 128 * 1024 * 1024 + 1, a["size"]
+assert a["big"] is True and a["edges"] is True, a
+assert a["size"] == 1024 * 1024 * 1024 + 1, a["size"]
 assert "elf" in a["flags"]
+h = hashlib.sha256(); z = bytes(16 * 1024 * 1024); h.update(z); h.update(z)
+assert a["sha256"] == h.hexdigest(), a["sha256"]
 assert d["suspicious"][0]["path"].endswith("/homebrew/huge.bin")
-assert d["bytes_hashed"] < 1024 * 1024, d["bytes_hashed"]
+assert 32 * 1024 * 1024 <= d["bytes_hashed"] < 40 * 1024 * 1024, d["bytes_hashed"]
 assert st["scanning"] is False and st["last_scan"]["state"] == "done"
-assert st["last_scan"]["files"] == 4 and st["last_scan"]["bytes"] < 1024 * 1024
+assert st["last_scan"]["files"] == 6
 PY
-  then pass "big file (>128 MiB): big=true, empty sha256, skipped by hashing"; else bad "big file handling"; fi
+  then pass "big file (>1 GiB): big=true edges=true, sha256=first16M+last16M, ~32 MiB read"; else bad "big file handling"; fi
+
+  echo "== watch mode: stat-only change detection triggers a scan + alert =="
+  CODE=$(curl -s -H "X-API-Key: $KEY" -o "$WORK/out.json" -w '%{http_code}' -H 'Content-Type: application/json' \
+         -d '{"enabled":true}' -X POST "http://127.0.0.1:$OFF/api/enabled")
+  [ "$CODE" = "200" ] || bad "re-enable protection for watch test ($CODE)"
+  CODE=$(curl -s -H "X-API-Key: $KEY" -o "$WORK/out.json" -w '%{http_code}' -H 'Content-Type: application/json' \
+         -d '{"enabled":true}' -X POST "http://127.0.0.1:$OFF/api/watch")
+  if [ "$CODE" = "200" ] && grep -q '^watch=1$' "$DATA/guard.ini"; then pass "POST /api/watch enabled=true -> 200 and watch=1 persisted"; else bad "watch toggle ($CODE)"; fi
+
+  # The first tick sees huge.bin vs the baseline and runs a scan; wait for it.
+  i=0; T1=""
+  while [ "$i" -lt 40 ]; do
+    ST=$(curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$OFF/api/status")
+    T1=$(printf '%s' "$ST" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["watch"]["triggers"] if not d["scanning"] else -1)' 2>/dev/null)
+    [ -n "$T1" ] && [ "$T1" -ge 1 ] 2>/dev/null && break
+    i=$((i + 1)); sleep 0.25
+  done
+  printf 'watch\n' > "$FIX/homebrew/watch-new.txt"
+  i=0; T2=""
+  while [ "$i" -lt 60 ]; do
+    ST=$(curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$OFF/api/status")
+    T2=$(printf '%s' "$ST" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["watch"]["triggers"] if not d["scanning"] else -1)' 2>/dev/null)
+    [ -n "$T2" ] && [ "$T2" -gt "$T1" ] 2>/dev/null && break
+    i=$((i + 1)); sleep 0.25
+  done
+  curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$OFF/api/report" > "$WORK/report-watch.json"
+  if python3 - "$ST" "$WORK/report-watch.json" "$T1" <<'PY'
+import json, sys, os
+st = json.loads(sys.argv[1]); rep = json.load(open(sys.argv[2])); t1 = int(sys.argv[3])
+w = st["watch"]
+assert w["enabled"] is True and w["interval_s"] == 1, w
+assert w["triggers"] > t1 >= 1, (w["triggers"], t1)
+assert w["last_result"] == "changed" and w["last_changed"] >= 1, w
+assert st["scanning"] is False
+assert st["alert"]["seq"] >= 1 and st["alert"]["kind"] in ("suspicious", "changes"), st["alert"]
+names = [os.path.basename(e["path"]) for e in rep["added"]]
+assert "watch-new.txt" in names and "huge.bin" in names, names
+PY
+  then pass "watch: interval 1s, new file triggered scan #$((T2)) and a live alert"; else bad "watch mode (T1=$T1 T2=$T2)"; fi
+
+  CODE=$(curl -s -H "X-API-Key: $KEY" -o "$WORK/out.json" -w '%{http_code}' -H 'Content-Type: application/json' \
+         -d '{"enabled":false}' -X POST "http://127.0.0.1:$OFF/api/watch")
+  ST=$(curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$OFF/api/status")
+  if [ "$CODE" = "200" ] && printf '%s' "$ST" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["watch"]["enabled"] is False' 2>/dev/null; then
+    pass "POST /api/watch enabled=false -> watch stops"
+  else
+    bad "watch disable ($CODE)"
+  fi
   kill "$OFF_PID" 2>/dev/null
 else
   bad "disabled server did not start"
