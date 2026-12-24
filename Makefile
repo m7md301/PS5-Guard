@@ -1,4 +1,4 @@
-# Makefile - PS5 Guard v0.3.1 (PS5 payload + host build)
+# Makefile - PS5 Guard v0.3.2 (PS5 payload + host build)
 #
 # Console payload (needs ps5-payload-sdk + host LLVM 18):
 #   export PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
@@ -40,10 +40,13 @@ $(ASSET): web/index.html
 
 # Embed the first-run trust-list seeds (rules/*.txt) as byte arrays. Existing
 # data-dir rules are never overwritten by the payload.
-$(SEED): $(RULES_GOOD) $(RULES_BAD)
+RULES_BAD_NAMES := rules/known_bad_names.txt
+
+$(SEED): $(RULES_GOOD) $(RULES_BAD) $(RULES_BAD_NAMES)
 	@mkdir -p build
 	xxd -i -n GUARD_RULES_KNOWN_GOOD $(RULES_GOOD) > $@
 	xxd -i -n GUARD_RULES_KNOWN_BAD  $(RULES_BAD) >> $@
+	xxd -i -n GUARD_RULES_KNOWN_BAD_NAMES $(RULES_BAD_NAMES) >> $@
 
 $(ELF): $(SRC) $(HDR) $(ASSET) $(SEED)
 	$(CC) $(CFLAGS) -o $@ $(SRC) $(ASSET) $(SEED)

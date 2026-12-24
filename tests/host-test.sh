@@ -182,7 +182,7 @@ ST=$(curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$MAIN/api/statu
 if python3 - "$ST" "$MAIN" "$ROOTS" <<'PY'
 import json, sys
 d = json.loads(sys.argv[1]); port = int(sys.argv[2]); roots = sys.argv[3].split(",")
-assert d["ok"] is True and d["version"] == "0.3.1"
+assert d["ok"] is True and d["version"] == "0.3.2"
 assert d["enabled"] is True and d["scanning"] is False
 assert d["has_baseline"] is False and d["baseline_files"] == 0
 assert d["last_scan"]["state"] == "never"
@@ -874,6 +874,41 @@ PY
   kill "$OFF_PID" 2>/dev/null
 else
   bad "disabled server did not start"
+fi
+
+echo "== known-bad name patterns (rules/known_bad_names.txt) =="
+NAME_PORT=$((PORT + 6))
+NFIX="$WORK/namefix"; NDATA2="$WORK/namedata"
+mkdir -p "$NFIX"
+printf '\177ELF\002\001\001\000' > "$NFIX/GoldHEN_v2.0.1b.bin"
+printf 'safe\n' > "$NFIX/readme.txt"
+if start_srv "$NAME_PORT" "$WORK/server-name.log" --data "$NDATA2" --roots "$NFIX" --config-paths "" --no-auth --no-autoscan; then
+  NAME_PID=$LAST_PID
+  CODE=$(curl -s -H "X-API-Key: $KEY" -o "$WORK/out.json" -w '%{http_code}' -X POST "http://127.0.0.1:$NAME_PORT/api/scan")
+  ST=$(wait_scan "$NAME_PORT" 100) || ST=""
+  curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$NAME_PORT/api/report" > "$WORK/report-name.json"
+  curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$NAME_PORT/api/rules" > "$WORK/rules-name.json"
+  if [ "$CODE" = "202" ] && python3 - "$WORK/report-name.json" "$WORK/rules-name.json" "$NDATA2" "$ROOT/rules/known_bad_names.txt" <<'PY'
+import json, sys, os
+d = json.load(open(sys.argv[1])); r = json.load(open(sys.argv[2]))
+data = sys.argv[3]; seed = sys.argv[4]
+assert d["files"] == 2, d["files"]
+assert len(d["suspicious"]) == 1, d["suspicious"]
+hit = d["suspicious"][0]
+assert hit["path"].endswith("GoldHEN_v2.0.1b.bin"), hit
+assert "known-bad" in hit["flags"] and "elf" in hit["flags"], hit["flags"]
+added = {os.path.basename(e["path"]): e for e in d["added"]}
+assert added["readme.txt"]["flags"] == [], added["readme.txt"]
+assert r["known_bad_names"] >= 3, r
+assert r["paths"]["known_bad_names"] == data + "/rules/known_bad_names.txt", r["paths"]
+assert r["files"]["known_bad_names"]["exists"] is True
+assert open(data + "/rules/known_bad_names.txt").read() == open(seed).read()
+PY
+  then pass "known_bad_names: seeded patterns flag GoldHEN_v2.0.1b.bin as known-bad, clean file untouched"
+  else bad "known-bad name patterns"; fi
+  kill "$NAME_PID" 2>/dev/null
+else
+  bad "name-rule server did not start"
 fi
 
 echo

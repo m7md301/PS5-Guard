@@ -1,0 +1,11 @@
+# PS5 Guard known-bad file-name patterns (case-insensitive globs on the file name).
+# Used for documented malicious / unsafe payloads that have no reliable SHA-256.
+# One glob per line; '*' and '?' are supported. Lines starting with '#' are comments.
+#
+# 2021-10: a fake "GoldHEN v2.0.1b" payload circulated on exploit hosts and bricked
+# consoles (Wololo.net / GBAtemp PSA). The real 2.0.1b was never public, so any
+# file carrying this name outside the developer's own machine is suspect.
+*goldhen*2.0.1b*
+*goldhen*2.0.1.b*
+*goldhen*fake*
+*fake*goldhen*

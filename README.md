@@ -1,213 +1,262 @@
 <p align="center"><img src="docs/logo.png" width="120" alt="PS5 Guard logo"></p>
 
-# PS5 Guard — v0.3.1 «Gotham»
+# PS5 Guard — v0.3.2 “Gotham”
 
-كاشف دخيل وتلاعب لجهاز PS5 المعدّل (FW 13.60، Y2JB، OnionHEN/etaHEN، ShadowMount+):
-يلتقط حالة مجلدات الهومبري والإعدادات عبر **لقطة أساس (baseline)**، يقارن كل فحص جديد،
-ويصنّف الجديد/المعدّل/المحذوف، ويوسم الملفات الخطرة، ويعزل المشبوه قابلًا للاسترجاع،
-ويراقب التغييرات والإعدادات والمنافذ المحلية — مع واجهة ويب عربية/إنجليزية بطابع **جوثام**.
+An intruder & tamper detector for modified PS5 consoles (FW 13.60, Y2JB, OnionHEN /
+etaHEN, ShadowMount+). It snapshots the homebrew folders and watch-listed config
+files as a **baseline**, diffs every scan, flags new/changed/removed files, explains
+why a file is risky, and can quarantine suspicious files reversibly — wrapped in a
+bilingual Arabic/English web UI with a Gotham City theme. Full plan in `PLAN.md`.
 
-الخطة الكاملة في `PLAN.md`.
+- **Form factor:** single ELF payload (`ps5-guard.elf`) with an embedded HTTP server
+  and a self-contained web UI (no external assets; the logo and favicon are embedded
+  data URIs). The default theme is **Gotham**; a calm **Clean** theme is one tap away.
+- **Port:** 5920 by default (`port=` in `guard.ini`), walking forward 5921..5929 when
+  busy. On the test console it is pinned to 8080, a port forwarded by ps5ts.
+- **Data directory:** `%GUARD_DATA%` or `/data/ps5guard` (host build: `./guard-data`).
+- **Writes:** only inside the data directory (`guard.ini`, `baseline.json`,
+  `report.json`, `rules/`, `quarantine/`, `guard.log`). The only files ever moved out
+  of a root are moved into `quarantine/` on request (or by the optional gate).
+- **Install on the console:** send `ps5-guard.elf` to the payload loader on port 9021
+  (or WFM → Launch ELF). A companion home-screen app lives in
+  [`m7md301/PS5-Guard-App`](https://github.com/m7md301/PS5-Guard-App) (v0.4 work in
+  `PLAN.md`).
 
-- **الشكل:** بيلود ELF (`ps5-guard.elf`) فيه سيرفر HTTP + واجهة ويب مدمجة (بدون أي أصول خارجية؛
-  الشعار وfavicon مدمجان كـ data URI). الاسم في الهيدر **PS5 GUARD**، والثيم الافتراضي Gotham
-  وثيم هادئ اختياري `Clean`.
-- **المنفذ:** 5920 افتراضيًا (`port=` في `guard.ini`)، ويمشي للأمام 5921..5929 إذا كان مشغولًا.
-- **البيانات:** `%GUARD_DATA%` أو `/data/ps5guard` (الهوست: `./guard-data`).
-- **الكتابة:** لا يكتب إلا داخل مجلد البيانات: `guard.ini`, `baseline.json`, `report.json`,
-  `rules/`, `quarantine/`, `guard.log`.
-- **التثبيت على الكونسول:** أرسل `ps5-guard.elf` إلى elfldr (المنفذ 9021) أو WFM → «Launch ELF».
+## New in v0.3
 
-## جديد في v0.3
+### 1) API authentication + session
+- On first run a random **`api_key`** (32 hex = 128 bits, `/dev/urandom`) is generated
+  and stored in `guard.ini` (mode 0600). It is never logged or echoed.
+- Every `/api/*` route except `/api/auth`, `/api/login`, `/api/logout` requires it:
+  `X-API-Key: <key>`, `Authorization: Bearer <key>`, `?key=<key>`, or the session
+  cookie from `/api/login`.
+- Missing credentials → `401 {"ok":false,"error":"unauthorized"}` (even from
+  localhost).
+- The UI shows a login screen when needed. `POST /api/login {"key":"…"}` sets an
+  `HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000` cookie whose value is derived
+  (`sha256("ps5-guard-session-v1:"+api_key)`) so it does not expose the key and
+  survives guard restarts. Wrong keys incur a ~350 ms delay. `POST /api/logout`
+  clears it.
+- **One-click login:** `/?key=<api_key>` exchanges the key for the cookie client-side
+  (login POST), removes it from the address bar, and opens the dashboard — used by
+  the PS5 Guard home-screen app.
+- `--no-auth` / `GUARD_AUTH=0` / `auth=0` disable auth (host tests only).
 
-### 1) مصادقة API + جلسة
-- عند أول تشغيل يُولَّد **`api_key`** (32 hex = 128 بت، من `/dev/urandom`) ويُكتب في `guard.ini`
-  (صلاحية الملف 0600). **لا يُطبع في السجل** ولا يُرسل في أي استجابة.
-- كل `/api/*` يتطلب المفتاح ما عدا `/api/auth` و`/api/login` و`/api/logout`:
-  - `X-API-Key: <key>` (سكربتات)، أو `Authorization: Bearer <key>`، أو `?key=<key>`،
-    أو كوكي الجلسة بعد الدخول.
-  - بدون مفتاح → `401 {"ok":false,"error":"unauthorized"}` (حتى من `localhost`).
-- الواجهة تعرض شاشة دخول عند الحاجة؛ `POST /api/login {"key":"…"}` يضع كوكي
-  `guard_session` (`HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000`). قيمة الكوكي
-  مشتقة (`sha256("ps5-guard-session-v1:"+api_key)`) فلا تكشف المفتاح، وتبقى صالحة بعد إعادة
-  تشغيل الحارس. محاولة خاطئة تتأخر ~350ms قبل 401. `POST /api/logout` يمسح الكوكي.
-- زر «خروج» في بطاقة «الحماية المتقدمة».
-- `--no-auth` / `GUARD_AUTH=0` / `auth=0` في `guard.ini` تعطّل المصادقة (للتجارب فقط).
+### 2) Baseline fingerprint + external anchor
+- `baseline_sha256`: SHA-256 of `baseline.json` exactly as written. Shown in
+  `/api/status` and in the `POST /api/baseline` response, with the first 16 hex on
+  the baseline card.
+- **“Anchor fingerprint”** saves that digest in `localStorage["guard_anchor_v1"]` on
+  the device showing the UI (your phone/PC). If the baseline digest later differs
+  from the anchor, a red warning strip appears, the police bulletin reports it, and
+  the mood turns to `alert` (even with zero suspicious files). This detects
+  `baseline.json` being swapped outside the guard. Accept the new fingerprint or
+  forget the anchor from the strip.
 
-### 2) بصمة اللقطة + مرساة خارجية
-- `baseline_sha256` = SHA-256 لملف `baseline.json` كما كُتب (سطر في `/api/status`، و`sha256`
-  في استجابة `POST /api/baseline`). تظهر أول 16 خانة في بطاقة اللقطة.
-- زر **«اعتماد البصمة»** يحفظ البصمة في `localStorage["guard_anchor_v1"]` على الجهاز الذي تفتح
-  منه الواجهة (الجوال/الكمبيوتر). إذا تغيّرت بصمة اللقطة لاحقًا عن المرساة → شريط تحذير أحمر
-  + رسالة في نشرة الشرطة + → مدار «alert» (حتى لو لا توجد ملفات مشبوهة).
-  هذا يكشف استبدال `baseline.json` خارج الحارس (payload محلي يقدر يعدّل الملف، لكنه لا يصل
-  إلى هاتفك). يُصلَح بالضغط على «اعتماد البصمة الجديدة» أو «حذف المرساة».
+### 3) Config file monitoring
+- `config_paths=` (defaults to 8 files): `/data/pldmgr/autoload.txt`,
+  `/data/pldmgr/pldmgr_config.txt`, `/data/ps5_tailscale/ps5ts.conf`,
+  `/data/shadowmount/config.ini`, `/data/shadowmount/manual.lst`,
+  `/data/OnionHEN/config.ini`, `/data/etaHEN/config-multifw-experimental.ini`,
+  `/data/nanodns/nanodns.ini`.
+- They are hashed like regular files, tagged `config` (plus `autoload-path` where the
+  path matches), appear under Suspicious when changed, and get their own
+  **“Config files”** section in the UI. Add more paths (comma separated) as needed.
+- Host tests can point them at fixtures through `GUARD_SYSROOT`.
 
-### 3) مراقبة ملفات الإعدادات
-- `config_paths=` في `guard.ini` (افتراضيًا):
-  `/data/pldmgr/autoload.txt`, `/data/pldmgr/pldmgr_config.txt`,
-  `/data/ps5_tailscale/ps5ts.conf`, `/data/shadowmount/config.ini`,
-  `/data/shadowmount/manual.lst`, `/data/OnionHEN/config.ini`,
-  `/data/etaHEN/config-multifw-experimental.ini`, `/data/nanodns/nanodns.ini`.
-- تُهشَّر مثل بقية الملفات وتظهر بالوسم `config` (`flags: ["autoload-path","config"]` حسب المسار)،
-  وتُدرج ضمن «مشبوهة» عند تغيّرها، ولها قسم خاص **«ملفات الإعدادات»** في الواجهة.
-  (مع `GUARD_SYSROOT` على الهوست تُقرأ من `<sysroot>/data/...` للاختبار.)
-- تُضاف أي مسارات أخرى تريدها بنفس الصيغة (مفصولة بفواصل).
+### 4) Large files: full hash up to 1 GiB, then edge hash
+- Files ≤ **1 GiB**: full SHA-256 streamed with a fixed 64 KiB buffer.
+- Larger files: **edges hash** = SHA-256(first 16 MiB + last 16 MiB), flagged
+  `big:true, edges:true`. Every file now has a fingerprint (v0.2 left >128 MiB
+  unhashed), at ~32 MiB of reads per huge file.
 
-### 4) الملفات الكبيرة: 1 GiB كامل ثم «هاش أطراف»
-- الملفات ≤ **1 GiB**: SHA-256 كامل (نفس الدفق، ذاكرة ثابتة 64 KiB).
-- الأكبر من 1 GiB: **هاش أطراف** = SHA-256 لأول 16 MiB + آخر 16 MiB، مع `big:true, edges:true`.
-  لا يبقى ملف بدون بصمة (كانت v0.2 تترك >128 MiB بلا هاش). يقرأ ~32 MiB فقط لكل ملف ضخم.
+### 5) Trust lists — 498 known-good hashes, local additions, bad-name rules
+- `rules/known_good.txt` seed: **498 SHA-256 hashes** from the trust-data script
+  (v0.3.2):
+  - 246 assets from the last 8 official GitHub releases of 43 PS5 homebrew projects
+    (ShadowMountPlus, nanoDNS, etaHEN, OnionHEN, kstuff-ng/lite, elfldr, ftpsrv,
+    websrv, shsrv, klogsrv, ps5upload, web file manager, pldmgr, CheatRunner,
+    pkg manager, WebKit autoloader, app dumper, zftpd, ps5debug-NG, Linux loader,
+    BFpilot, PSWloader, PS5Save, Orbit Play, LiveShell, SMB, Home Assistant…);
+  - 42 assets of the `itsPLK/ps5-payloads-mirror` payload release;
+  - 227 release artifacts and 11 approved helpers from the community
+    `ps5-homebrew-catalog` (homebrew.page);
+  - our own published Guard ELFs (v0.1.0, v0.2.0, v0.3.0, v0.3.1).
+- `rules/known_bad.txt` (hash list) stays empty by design: there is no public,
+  verifiable SHA-256 for a malicious PS5 payload at the time of writing. Do not
+  invent threat hashes; add your own with `POST /api/trust` or by editing the file.
+  The `rules/local_good.txt` / `rules/local_bad.txt` lists are merged with the
+  official ones; `POST /api/trust {"sha256","verdict":"good"|"bad","name"}` appends
+  to them (deduplicated, validated) and the UI has a **Trust** button for unknown
+  ELFs (suspicious list, autoload files, quarantine).
+- **Known-bad name patterns** (`rules/known_bad_names.txt`): case-insensitive globs
+  matched against the file name, for documented malicious files without a reliable
+  hash. Seeded with the October 2021 fake **“GoldHEN v2.0.1b”** bricking payload
+  naming pattern (Wololo.net / GBAtemp PSA; the real 2.0.1b was never public). Files
+  matching a pattern get the `known-bad` flag and land in Suspicious. `GET /api/rules`
+  reports `known_bad_names` and its path; edit the file to add more globs
+  (`*` and `?` supported).
 
-### 5) قواعد الثقة المحلية
-- `rules/known_good.txt` (بذرة v0.3: **24 هاشًا** = آخر 3 إصدارات لكل مشروع رسمي + v0.1.0 وv0.2.0
-  من الحارس نفسه) و`rules/known_bad.txt` تُكتب أول تشغيل فقط.
-- ملفات محلية جديدة: `rules/local_good.txt` و`rules/local_bad.txt` تُدمج (اتحاد) مع القوائم الرسمية.
-  `GET /api/rules` يعرض `local_good`, `local_bad` والمسارات والحالة.
-- `POST /api/trust {"sha256":"<64hex>","verdict":"good"|"bad","name":"…"}` يضيف سطرًا إلى الملف
-  المحلي (يتحقق من الهاش، يمنع التكرار، `added:true|false`). زر «موثوق» في الواجهة متاح لكل
-  ELF غير موثوق (في قائمة الأوتولود أو المشبوهة) وكذلك داخل بطاقة العزل.
-- `scripts/fetch_trust_hashes.py` يجمع الآن **آخر 3 إصدارات** لكل مشروع + إصدارات الحارس.
-
-### 6) وضع المراقبة (watch)
-- خيط خفيف كل ثانية؛ كل `watch_interval` (افتراضي 60 ث، `watch_interval=` أو
-  `--watch-interval N` أو `GUARD_WATCH_INTERVAL`) يمشي **stat فقط** (بلا قراءة/هاش) ويقارن
-  الحجم/الوقت باللقطة + يكشف الجديد/المحذوف.
-- أي فرق → يبدأ فحصًا كاملًا تلقائيًا (`scan_origin=watch`). يتذكر «بصمة» الشجرة التي أطلق
-  منها الفحص حتى لا يعيد الفحص كل دقيقة لنفس التغيير (يمنع حلقة scans).
-- تشغيل/إيقاف: `POST /api/watch {"enabled":true|false}` (يُحفظ `watch=` في `guard.ini`)
-  أو زر «المراقبة التلقائية». يحتاج `enabled=1` + لقطة أساس.
-- الحالة في `/api/status`: `watch:{enabled, interval_s, last_check_epoch, last_result
+### 6) Watch mode (stat-only)
+- A light thread wakes every second; every `watch_interval` seconds (default 60;
+  `watch_interval=` in `guard.ini`, `--watch-interval N`, `GUARD_WATCH_INTERVAL`) it
+  walks the roots with **stat only** (no reads/hashes), compares size/mtime against
+  the baseline, and counts new/missing files.
+- Any difference starts a full scan (`scan_origin=watch`). A digest of the tree that
+  triggered the last scan stops it from rescanning the same unacknowledged changes
+  every minute.
+- Enable/disable: `POST /api/watch {"enabled":true|false}` (persists `watch=`) or the
+  “Auto watch” switch. Requires `enabled=1` and a baseline.
+- Status: `watch:{enabled, interval_s, last_check_epoch, last_result
   ("never"|"clean"|"changed"), last_changed, triggers}`.
 
-### 7) العزل (quarantine) + بوابة الأوتولود (gate)
-- **العزل:** `POST /api/quarantine {"path":"…"}` ينقل ملفًا داخل مسارات الفحص إلى
-  `<data>/quarantine/<id>/` (`file` + `meta.json` فيه path/time/size/sha256/reason)، مع رفض أي
-  مسار خارج الجذور (`400 path is outside the scan roots`) ورفض الروابط الرمزية. يعمل عبر
-  `rename` ثم يتحول إلى copy+unlink إذا اختلف نظام الملفات.
-  - `GET /api/quarantine` → `{ok, count, items:[{id,path,name,size,sha256,reason,time,time_epoch}]}`.
-  - `POST /api/quarantine/restore {"id":"…"}` يعيد الملف إلى مساره (يرفض إن وُجد ملف بنفس الاسم).
-  - `POST /api/quarantine/delete {"id":"…"}` يحذف نهائيًا (الواجهة تطلب تأكيدًا).
-  - بعد النقل/الاستعادة يُطلب فحص جديد تلقائيًا. بطاقة «العزل» في الواجهة فيها استعادة/اعتماد/حذف.
-- **البوابة (`gate=1`، افتراضيًا OFF):** بعد الفحص وقبل بناء التقرير، أي **ELF/سكربت جديد أو
-  متغيّر** في مسار أوتلود (`/payloads/`، `autoload`، OnionHEN/etaHEN/pldmgr، `*.auto_start`)
-  وليس في known-good → يُنقل إلى العزل (`reason:"gate"`) ويظهر في `gated:[{path,sha256,id}]`
-  في التقرير، ويُطلق تنبيهًا (`alert.kind="gate"`). لا يعمل بدون لقطة أساس (حتى لا يعزل
-  كل شيء أول تشغيل). تشغيل/إيقاف: `POST /api/gate {"enabled":…}` (يُحفظ `gate=`)، والواجهة
-  تأكد قبل التشغيل.
-  - **حدود مهمة:** البوابة تعزل *بعد* أن يفحص الحارس (أي عند أقل تقدير بعد إقلاعه). لكي تسبق
-    تنفيذ البايلودات لازم يكون الحارس أول عنصر في `autoload.txt` — ترتيب غير مضمون 100%؛
-    اعتبرها طبقة إضافية لا حائطًا مطلقًا.
-- كلاهما لا يمسّ أي ملف خارج `quarantine/` إلا بنقل قابل للاسترجاع وبأمر صريح أو gate.
+### 7) Quarantine + optional autoload gate
+- **Quarantine:** `POST /api/quarantine {"path":"…"}` moves a file inside the scan
+  roots into `<data>/quarantine/<id>/` (`file` + `meta.json` with path/time/size/
+  sha256/reason). Paths outside the roots and symlinks are rejected
+  (`400 path is outside the scan roots`). Uses rename, falling back to copy+unlink
+  across filesystems.
+  - `GET /api/quarantine` → `{ok, count, items:[{id,path,name,size,sha256,reason,time,time_epoch}]}`
+  - `POST /api/quarantine/restore {"id":"…"}` puts the file back (refuses if a file
+    already exists at the target).
+  - `POST /api/quarantine/delete {"id":"…"}` deletes it permanently (UI asks first).
+  - Moving/restoring requests a fresh scan automatically. The UI’s Quarantine card
+    has Restore / Trust / Delete buttons.
+- **Autoload gate** (`gate=1`, off by default): after a scan and before the report is
+  built, any **new or changed ELF/script** in an autoload path (`/payloads/`,
+  `autoload`, OnionHEN/etaHEN/pldmgr, `*.auto_start`) that is not known-good is
+  moved to quarantine with `reason:"gate"`, listed in the report’s
+  `gated:[{path,sha256,id}]`, and raises an alert (`alert.kind="gate"`). Requires a
+  baseline (a first run never mass-quarantines). Toggle with
+  `POST /api/gate {"enabled":…}` (persists `gate=`; the UI confirms first).
+  - **Honest limit:** the gate acts after the guard itself runs. For a true
+    pre-execution wall the guard must be the first autoload entry — ordering is not
+    guaranteed. Treat it as an extra layer, not an absolute barrier.
 
-### 8) فحص المنافذ المحلية
-- `GET /api/ports`: يفحص قائمة منافذ شائعة على `127.0.0.1` (21,22,23,25,53,80,443,445,631,744,
-  1337,2121,3000,3232,5000,5900,7860,7861,8000,8443,8888,8890,9000,10000,10101, 5920–5929,
-  8080–8095, 9020–9029 + منفذ الحارس) عبر non-blocking connect (مهلة 60ms)، ويقارنها بقائمة
-  `ports_expected=` (افتراضي: 5920..5922, 7860, 8080, 8081, 8084, 8888, 9021 + منفذ الحارس).
-- الاستجابة: `{ok,time,own_port,expected_ports,open:[{port,expected}],unexpected:[…],scanned}`.
-  زر «افحص المنافذ» في بطاقة الإعدادات.
+### 8) Localhost port probe
+- `GET /api/ports` probes common loopback ports (21,22,23,25,53,80,443,445,631,744,
+  1337,2121,3000,3232,5000,5900,7860,7861,8000,8443,8888,8890,9000,10000,10101,
+  5920–5929, 8080–8095, 9020–9029, plus the guard’s own port) with non-blocking
+  connects (60 ms), and compares them with `ports_expected=` (default: 5920–5922,
+  7860, 8080, 8081, 8084, 8888, 9021 + the bound port).
+- Response: `{ok,time,own_port,expected_ports,open:[{port,expected}],unexpected:[…],scanned}`.
+  The UI’s “Scan ports” button renders expected/unexpected chips.
 
-### 9) مشهد مدينة جوثام (v0.3.1)
-- **رسم أصلي SVG** (`docs/gotham-scene.svg`، ~76KB) للعاصفة الليلية فوق جوثام: سحب وبحيرة إضاءة،
-  **إشارة** على السحب (خفاش) أسقطها كشاف من سطح، كاتدرائية ببرج، ساعة مدينة مضيئة، أقواس وقطار
-  معلّق بأضواء، نوافذ دافئة، وخزاف أفق. مدمج في CSS كـ data URI (بدون أي صورة/رابط خارجي).
-- **Hero** أعلى الصفحة (بدل شريط النشرة القديم): المشهد عريضًا مع شريط «نشرة شرطة جوثام» زجاجي
-  في أسفله؛ يختفي في ثيم Clean ويبقى الخلفية الهادئة.
-- **خلفية صفحة ثابتة** (`body::before` + تعتيم متدرج) تظهر خلف البطاقات وعند الحواف، فيتحول
-  الإحساس إلى مدينة حقيقية حول الواجهة.
-- v0.3.1 واجهة فقط — الـAPI والفحص كما v0.3.0. لقطات v0.3.1 محدثة في `docs/screenshots/`.
+### 9) Live alerts
+- `/api/status.alert = {seq, epoch, kind ("gate"|"suspicious"|"changes"), count}`.
+  `seq` increases when a boot/watch scan finds changes, or when the gate quarantines
+  files.
+- The UI compares `seq` and raises a toast + **browser notification** (after the
+  “Enable notifications” button) + a short vibration on phones. Nothing is sent to
+  an external service.
+- A red alert strip appears in the page whenever suspicious files or gated files are
+  present.
 
-### 10) تنبيهات فورية
-- `/api/status.alert = {seq, epoch, kind ("gate"|"suspicious"|"changes"), count}`. يزيد `seq`
-  عند: فحص تلقائي (إقلاع/مراقبة) وجد تغييرات، أو أي فحص عزل ملفات عبر البوابة.
-- الواجهة تقارن `seq` وتُظهر toast + **إشعار متصفح** (إن سُمح؛ زر «تفعيل الإشعارات») + اهتزاز
-  قصير على الجوال. لا شيء يُرسل لخدمة خارجية.
-- شريط بلاغ أحمر في الصفحة عند وجود مشبوهات/بوابة.
+### 10) Gotham City scene (v0.3.1)
+- An original **SVG illustration** (`docs/gotham-scene.svg`, ~76 KB): stormy night sky,
+  clouds and a bat-signal-like emblem over the city, a cathedral spire, a glowing
+  clock tower, elevated rail lights, warm windows and haze. Embedded as a data URI
+  in CSS; no external images or links.
+- **Hero** at the top of the page (replacing the old bulletin strip) shows the scene
+  with the glassy “Gotham police bulletin” ticker inside its lower edge; hidden in
+  the Clean theme.
+- **Fixed page backdrop** (`body::before` + dark gradient) puts the city behind the
+  cards and around the edges.
+- **Police lights** strip at the very top reflects the mood: calm blue (clean),
+  slow red/blue alternation (~0.55 Hz, seizure-safe) when suspicious/anchor-mismatch,
+  pulsing blue while scanning, dim red when protection is OFF. Honors
+  `prefers-reduced-motion`.
+- **Gotham police bulletin** rotates messages every 8 s: real reports first when
+  something is wrong (suspicious files, changes, gate, anchor mismatch); in peace
+  time it shows dry-humor lines such as “All viruses will be arrested and executed.”
+  and “Justice never sleeps in Gotham.” (AR + EN).
 
-### 10) ثيم جوثام + نشرة الشرطة + أضواء الحالة + Clean
-- **ألوان** فحمية/كحلية + أصفر شريط تحقيق + شعار البادجة (من المستخدم) مدمج.
-- **شريط أضواء** أعلى الصفحة يتبدل حسب الحالة: أزرق هادئ (سليم)، أحمر/أزرق متناوب ببطء عند
-  الخطر (~0.55 هرتز، آمن من الوميض)، أزرق نابض أثناء الفحص، أحمر خافت عند OFF.
-  يحترم `prefers-reduced-motion` (بلا حركة).
-- **نشرة شرطة جوثام**: شريط يقلب رسائل كل 8 ثوانٍ؛ عند الخطر/التغيير يعرض البلاغات الحقيقية فقط
-  (الفكاهة تتوقف)، وفي وقت السلم جُمل مثل «كل الفيروسات سيتم اعتقالها وإعدامها.» / «العدالة في
-  جوثام لا تنام.» (عربي/إنجليزي).
-- **ثيم Clean** بزر في الهيدر (`guard_theme` في localStorage، أو `?theme=clean|gotham` للاختبار):
-  نفس الوظائف بألوان هادئة بدون أضواء/نشرة/أفق المدينة.
-- أفق مدينة SVG خفيف في الأسفل (Gotham فقط)، شريط تحقيق متقطع تحت الهيدر.
+### 11) One-click Guard UI login (v0.3.2)
+- `/?key=<api_key>` logs in through the normal `/api/login` endpoint, sets the
+  HttpOnly cookie, strips the key from the address bar with `history.replaceState`,
+  and opens the dashboard. Wrong keys fall back to the login screen.
+- This is how the PS5 Guard home-screen app opens the UI without the user ever typing
+  the API key.
 
-## البناء والاختبار
+## Build and test
 
 ```sh
 cd projects/ps5-guard
-make            # ps5-guard.elf (PS5_PAYLOAD_SDK، افتراضيًا /opt/ps5-payload-sdk)
-make host       # build/guard-host (لينكس، نفس الكود مع -DHOST_BUILD)
-make test       # اختبار شامل عبر HTTP + python3 (PASS — 56 checks)
+make            # ps5-guard.elf (PS5_PAYLOAD_SDK, default /opt/ps5-payload-sdk)
+make host       # build/guard-host (Linux, same sources with -DHOST_BUILD)
+make test       # full HTTP test suite + python3 asserts (PASS — 57 checks)
 ```
 
-`make` يدمج `web/index.html` (UI كاملة + الشعار base64) عبر `xxd -i -n GUARD_UI_HTML` في
-`build/assets.c`، ويدمج `rules/known_good.txt`/`known_bad.txt` في `build/rules_seed.c` (بذرة أول
-تشغيل فقط؛ لا تستبدل ملفات المستخدم).
+`make` embeds `web/index.html` (full UI + base64 logo) via
+`xxd -i -n GUARD_UI_HTML` into `build/assets.c`, and the rule seeds
+(`rules/known_good.txt`, `rules/known_bad.txt`, `rules/known_bad_names.txt`) into
+`build/rules_seed.c`. Seeds are written to the data directory **only on first run**;
+existing files are never overwritten.
 
-### تحديث قائمة الموثوق (اختياري)
+### Refreshing the trust data (optional)
 
 ```sh
-python3 scripts/fetch_trust_hashes.py          # GITHUB_TOKEN اختياري لرفع حد الـAPI
+GITHUB_TOKEN=$(gh auth token) python3 scripts/fetch_trust_hashes.py
+python3 scripts/fetch_trust_hashes.py --skip-catalog      # releases only
 ```
 
-يجلب آخر 3 إصدارات لكل مشروع (ShadowMountPlus، nanoDNS، etaHEN، OnionHEN، kstuff-ng،
-adblock-ps5، elfldr، ftpsrv) + إصداري الحارس v0.1.0/v0.2.0، يحسب SHA-256 لكل أصل (مع مطابقة
-`digest` من الـAPI إن وُجد)، ويكتب `rules/known_good.txt`. أعد `make` لنقل البذرة الجديدة؛
-الملف الموجود في مجلد البيانات لا يُستبدل تلقائيًا — انسخه يدويًا أو استخدم `POST /api/trust`.
+The script fetches the last 8 releases of each tracked project (GitHub API, SHA-256
+compared against the API digest when present), the `itsPLK/ps5-payloads-mirror`
+release assets, our own releases, and clones `BlackBearRevived/ps5-homebrew-catalog`
+for app artifact digests + approved helpers. It writes `rules/known_good.txt`; run
+`make` to embed the new seed. Existing `known_good.txt` files in a data directory are
+not replaced automatically — copy it, or add hashes via `POST /api/trust`.
 
-### تشغيل الهوست يدويًا
+### Run the host build manually
 
 ```sh
 ./build/guard-host --data /tmp/guard-data --roots /tmp/homebrew,/tmp/payloads \
                    --config-paths "" --port 45920 --bind 127.0.0.1
-# أو: GUARD_DATA=/tmp/guard-data GUARD_PORT=45920 ./build/guard-host --bind 127.0.0.1
+# or: GUARD_DATA=/tmp/guard-data GUARD_PORT=45920 ./build/guard-host --bind 127.0.0.1
 KEY=$(sed -n 's/^api_key=//p' /tmp/guard-data/guard.ini)
 curl -H "X-API-Key: $KEY" http://127.0.0.1:45920/api/status
 ```
 
-خيارات CLI: `--data`, `--port`, `--bind`, `--roots`, `--config-paths`, `--no-autoscan`,
+CLI: `--data`, `--port`, `--bind`, `--roots`, `--config-paths`, `--no-autoscan`,
 `--no-auth`, `--autoscan-delay-ms`, `--watch-interval`, `--help`.
-بيئة: `GUARD_DATA`, `GUARD_PORT`, `GUARD_BIND`, `GUARD_ROOTS`, `GUARD_CONFIG_PATHS`,
+Env: `GUARD_DATA`, `GUARD_PORT`, `GUARD_BIND`, `GUARD_ROOTS`, `GUARD_CONFIG_PATHS`,
 `GUARD_NO_AUTOSCAN`, `GUARD_AUTH`, `GUARD_WATCH_INTERVAL`, `GUARD_SYSROOT`.
-الأولوية: CLI > البيئة > `guard.ini` > الافتراضي. `GUARD_SYSROOT` يسبق مسارات `/data/...`
-الخاصة بملفات الإعدادات وتدقيق الأوتولود فقط (لاختبار الهوست)، وليس جذور الفحص.
+Precedence: CLI > env > `guard.ini` > defaults. `GUARD_SYSROOT` prefixes the
+`/data/...` paths used by the config watch list and the autoload audit (host tests
+only); it does not affect the scan roots.
 
-## التشغيل على الكونسول (FW 13.60)
+## Running on the console (FW 13.60)
 
-1. أرسل `ps5-guard.elf` إلى elfldr على 9021 (أو WFM → Launch ELF، أو ضعه في pldmgr).
-2. يُنشئ `/data/ps5guard/{guard.ini,api_key,rules/,quarantine/,baseline.json,report.json}`.
-3. افتح `http://<IP-الكونسول>:5920/` — سيسأل مفتاح `api_key` من `guard.ini` (أو استخدم `?key=`).
-4. شغّل «افحص الآن» ثم «تعيين كلقطة أساس». اعتمد البصمة على جوالك («اعتماد البصمة») لتستفيد من المرساة.
+1. Send `ps5-guard.elf` to elfldr on port 9021 (or WFM → Launch ELF, or via pldmgr).
+2. It creates `/data/ps5guard/{guard.ini,api_key,rules/,quarantine/,baseline.json,report.json}`.
+3. Open `http://<console-ip>:5920/` — it asks for `api_key` from `guard.ini` (or use
+   `?key=...`, or the PS5 Guard home-screen app).
+4. Press **Scan now** then **Set baseline**. Press **Anchor fingerprint** on your phone
+   to store the baseline anchor.
 
-قياسات v0.1/v0.2 على الجهاز: أول فحص 9,419 ملف / 1.38 GB في 22.4 ث؛ إعادة الفحص بعد اللقطة
-0 تغييرات (22.2 ث). v0.3 يضيف هاش ملفات الإعدادات (بضعة ملفات صغيرة) — الفحص الأول بعد الترقية
-سيعرض الإعدادات كـ«جديدة» حتى تعيد تعيين اللقطة.
+Measurements on the console:
+- v0.1/v0.2: first scan 9,419 files / 1.38 GB in 22.4 s; rescan after baseline 0
+  changes (22.2 s).
+- **v0.3.0** (2026-12-24 23:02, ELF sent to 9021): boot auto-scan **9,427 files /
+  3.05 GB in 41.3 s** (includes 8 config files and full hashes for the 128 MiB–1 GiB
+  files that v0.2 skipped). Report `version:0.3.0`: `added:8` (configs), `changed:6`
+  (previously unhashed big files), `suspicious:10`, `gated:0`. v0.3.2 adds the
+  expanded trust seed and bad-name rules; re-run once after upgrading.
+- After upgrading from v0.2: run **Scan now** then **Set baseline** again (config
+  files appear as new on the first v0.3 scan).
 
-**قياس v0.3.0 على الجهاز (2026-12-24 23:02، بعد إرسال الـELF إلى 9021):** بدأ الفحص التلقائي
-عند الإقلاع: **9,427 ملف (منها 8 ملفات إعدادات مكتشفة) / 3.05 GB في 41.3 ث** — الزمن زاد عن
-22.4 ث لأن كل ملفات 128 MiB–1 GiB صارت تُهشَّر كاملًا (الأكبر يُهشَّر أطرافًا). التقرير
-(6.1 KB، `version:0.3.0`): `added:8` (ملفات الإعدادات)، `changed:6` (ملفات كانت >128 MiB وبلا
-هاش في لقطة v0.2)، `suspicious:10`، `gated:0`. الحارس اشتغل وكتب `api_key` في `guard.ini`
-(صلاحية 0600). **ملاحظة:** المنفذ الذي اختاره كان 8082 لأن نسختي 0.1 و0.2 القديمتين ما زالتا
-ماسكتين 8080/8081، و8082 غير ممرّر عبر ps5ts؛ للتحقق الكامل من الـAPI على الجهاز يلزم إغلاق
-النسخ القديمة/إعادة تشغيل الكونسول ثم إرسال الـELF مرة أخرى.
+**Tailscale access (`ps5ts`):** only ports listed in `forward` inside
+`/data/ps5_tailscale/ps5ts.conf` are forwarded (test console: 8080,8081,7860,9021,
+8084,8888). Either add 5920 there and restart ps5ts from the local network, or set
+`port=` in `guard.ini` to a forwarded port (e.g. 8080) that is not already busy.
+Never restart ps5ts over Tailscale.
 
-**الوصول عبر Tailscale (`ps5ts`):** يمرّر فقط المنافذ في `forward` داخل
-`/data/ps5_tailscale/ps5ts.conf` (عند الاختبار: 8080,8081,7860,9021,8084,8888)؛ إما تضيف
-`5920` هناك وتعيد تشغيل ps5ts من الشبكة المحلية، أو تضبط `port=` في `guard.ini` على منفذ
-ممرّر (مثل 8081) — وتتأكد ألا يكون مشغولًا بِنُسخ قديمة. لا تعِد تشغيل ps5ts عبر Tailscale.
+**Upgrade note:** if an older copy occupies the starting port, v0.3 walks to the next
+port, which may not be forwarded. Reboot the console (clears old payload instances)
+or free the port first. Do not run two guard versions against the same data dir at
+the same time.
 
-**ملاحظات ترقية:** إذا كانت نسخة قديمة تعمل على منفذ البداية، v0.3 يمشي للمنفذ التالي
-(8082) وهو **غير ممرّر** عبر ps5ts؛ أعد تشغيل الكونسول بعد إغلاق النسخ القديمة أو أعد ترتيب
-المنافذ. أول فحص بعد الترقية: أعد تعيين اللقطة (بصمة اللقطة القديمة ستختلف عن الجديدة).
-
-## الإعدادات: `guard.ini`
+## Configuration: `guard.ini`
 
 ```ini
 enabled=1
@@ -223,132 +272,159 @@ api_key=<auto-generated 32 hex>
 enabled_time=<epoch>
 ```
 
-- كل المفاتيح تُحفظ مع أي تعليقات/مفاتيح أخرى عند التعديل (كتابة ذرية). `api_key` يُولَّد مرة،
-  والملف صلاحيته 0600.
-- `roots`: مفصولة بفواصل؛ المسارات غير الموجودة تُتجاهل. `config_paths`: ملفات منفردة (لا مجلدات).
-- `ports_expected`: ما تعتبره طبيعيًا في فحص المنافذ؛ منفذ الحارس نفسه يُعتبر متوقعًا دائمًا.
-- `watch=1` و`gate=1` قابلان للتبديل من الواجهة والـAPI.
+- All keys are preserved across writes (atomic replace). `api_key` is generated once
+  and the file is chmod 0600.
+- `roots`: comma-separated; missing roots are ignored. `config_paths`: individual
+  files (not directories).
+- `ports_expected`: ports you consider normal; the guard’s own bound port is always
+  expected.
+- `watch=1` and `gate=1` can be toggled from the UI or the API.
 
-## واجهة API
+## API
 
-المصادقة: كل المسارات التالية تحتاج `X-API-Key` أو `Authorization: Bearer` أو `?key=` أو كوكي
-الجلسة — فيما عدا `/api/auth`, `/api/login`, `/api/logout`. بدونها: `401 unauthorized`.
+Auth: every route below needs `X-API-Key`, `Authorization: Bearer`, `?key=` or the
+session cookie — except `/api/auth`, `/api/login`, `/api/logout`. Without them:
+`401 unauthorized`.
 
-| الطريقة | المسار | الاستجابة/ملاحظات |
+| Method | Path | Notes |
 |---|---|---|
-| GET | `/` | واجهة الويب المدمجة (HTML) — عامة |
-| GET | `/api/auth` | `{ok, version, auth_required, authenticated}` — عام |
-| POST | `/api/login` | `{"key":"…"}` → 200 + `Set-Cookie: guard_session=…` أو 401 `invalid key` — عام |
-| POST | `/api/logout` | 200 ومسح الكوكي — عام |
-| GET | `/api/status` | الحالة: `{ok, version, enabled, enabled_time, scanning, has_baseline, baseline_time, baseline_epoch, baseline_files, baseline_sha256, can_baseline, last_scan:{…}, port, roots, autoscan:{…}, watch:{enabled,interval_s,last_check_epoch,last_result,last_changed,triggers}, gate:{enabled}, alert:{seq,epoch,kind,count}}` |
-| GET | `/api/report` | آخر تقرير JSON (`404 no report yet` إن لم يوجد) |
-| POST | `/api/scan` | `202 {ok,started}` أو `409 scan in progress` |
-| POST | `/api/baseline` | `200 {ok, files, time, time_epoch, sha256}` أو `409 scan first` |
+| GET | `/` | Embedded web UI (HTML) — public |
+| GET | `/api/auth` | `{ok, version, auth_required, authenticated}` — public |
+| POST | `/api/login` | `{"key":"…"}` → 200 + `Set-Cookie: guard_session=…` or 401 `invalid key` — public |
+| POST | `/api/logout` | 200 and clears the cookie — public |
+| GET | `/api/status` | `{ok, version, enabled, enabled_time, scanning, has_baseline, baseline_time, baseline_epoch, baseline_files, baseline_sha256, can_baseline, last_scan:{…}, port, roots, autoscan:{…}, watch:{enabled,interval_s,last_check_epoch,last_result,last_changed,triggers}, gate:{enabled}, alert:{seq,epoch,kind,count}}` |
+| GET | `/api/report` | Latest report JSON (`404 no report yet`) |
+| POST | `/api/scan` | `202 {ok,started}` or `409 scan in progress` |
+| POST | `/api/baseline` | `200 {ok, files, time, time_epoch, sha256}` or `409 scan first` |
 | POST | `/api/enabled` | `{"enabled":true\|false}` → `200 {ok,enabled,enabled_time,enabled_time_text}` |
-| GET | `/api/autoload` | تدقيق الأوتولود: `{ok,time,meta:{autoload_enabled,autoload_delay},entries:[{source,id,path,status,files:[{name,size,sha256,elf,edges,flags}]}],summary:{entries,present,missing,files,unknown_elfs}}` |
-| GET | `/api/rules` | `{ok, known_good, known_bad, local_good, local_bad, updated, updated_epoch, paths:{known_good,known_bad,local_good,local_bad}, files:{…}}` |
-| POST | `/api/rules/reload` | يعيد القراءة ويرجع نفس شكل `/api/rules` |
-| POST | `/api/trust` | `{"sha256":"…","verdict":"good"\|"bad","name":"…"}` → `{ok, added, verdict, sha256}`؛ 400 لِهاش غير صالح |
+| GET | `/api/autoload` | `{ok,time,meta:{autoload_enabled,autoload_delay},entries:[{source,id,path,status,files:[{name,size,sha256,elf,edges,flags}]}],summary:{entries,present,missing,files,unknown_elfs}}` |
+| GET | `/api/rules` | `{ok, known_good, known_bad, known_bad_names, local_good, local_bad, updated, updated_epoch, paths:{known_good,known_bad,local_good,local_bad,known_bad_names}, files:{…}}` |
+| POST | `/api/rules/reload` | Re-reads all rule files and returns the `/api/rules` shape |
+| POST | `/api/trust` | `{"sha256":"64 hex","verdict":"good"\|"bad","name":"…"}` → `{ok, added, verdict, sha256}`; 400 on bad hash |
 | GET | `/api/quarantine` | `{ok, count, items:[{id,path,name,size,sha256,reason,time,time_epoch}]}` |
-| POST | `/api/quarantine` | `{"path":"…"}` → 200؛ يبدأ فحصًا (`409`/`400` للأخطاء) |
-| POST | `/api/quarantine/restore` | `{"id":"…"}` → 200؛ `409 target already exists` إن وُجد الملف |
+| POST | `/api/quarantine` | `{"path":"…"}` → 200 and starts a scan; 400/409 errors |
+| POST | `/api/quarantine/restore` | `{"id":"…"}` → 200; `409 target already exists` if the file came back |
 | POST | `/api/quarantine/delete` | `{"id":"…"}` → 200 |
 | GET | `/api/ports` | `{ok,time,own_port,expected_ports,open:[{port,expected}],unexpected:[…],scanned}` |
-| POST | `/api/watch` | `{"enabled":true\|false}` → `{ok,enabled}` (persist `watch=`) |
-| POST | `/api/gate` | `{"enabled":true\|false}` → `{ok,enabled}` (persist `gate=`) |
-| ? | `/api/*` غير معروف | `404 {ok:false,error}` |
-| — | GET لمسارات POST | `405 {ok:false,error}` |
+| POST | `/api/watch` | `{"enabled":true\|false}` → `{ok,enabled}` (persists `watch=`) |
+| POST | `/api/gate` | `{"enabled":true\|false}` → `{ok,enabled}` (persists `gate=`) |
+| any | unknown `/api/*` | `404 {ok:false,error}` |
+| — | GET on POST routes | `405 {ok:false,error}` |
 
-- كل الاستجابات `Connection: close` + `Cache-Control: no-store` + `X-Content-Type-Options: nosniff`.
-- `HEAD` مدعوم (نفس الترويسات و`Content-Length` الحقيقي بلا جسم).
-- أخطاء شائعة: `scan in progress` (409)، `scan first` (409)، `unauthorized` (401)،
-  `path is outside the scan roots` (400)، `target already exists` (409)،
-  `quarantine entry not found` (404)، `not a regular file` (400).
+- Every response: `Connection: close`, `Cache-Control: no-store`,
+  `X-Content-Type-Options: nosniff`.
+- `HEAD` is supported (real headers and Content-Length, no body).
+- Common errors: `scan in progress` (409), `scan first` (409), `unauthorized` (401),
+  `path is outside the scan roots` (400), `target already exists` (409),
+  `quarantine entry not found` (404), `not a regular file` (400), `invalid key` (401).
 
-## الفحص والمقارنة
+## Scanning, diffing, reporting
 
-- يمشي على الجذور تعاوديًا (`opendir/readdir/lstat`)، لا يتبع الروابط الرمزية، يحسب SHA-256
-  كاملًا ≤ 1 GiB و«هاش أطراف» لما فوقه، ثم يضيف ملفات الإعدادات (دون تكرار مسار موجود).
-- يُرتَّب المسار ثم تُزال التكرارات؛ المقارنة بالمسار: `changed` إذا اختلف size/mtime/sha256.
-- الوسوم: `elf` (سحر `0x7fELF` أو `.elf/.bin`)، `script` (`.sh/.py/.js`)، `autoload-path`
-  (مسار يحتوي `/payloads/` أو `/autoload` أو `OnionHEN`/`etaHEN`/`pldmgr` أو `.auto_start`)،
-  `config` (من `config_paths`)، `known-bad`، `known-good`.
-- `suspicious` = من `added + changed` فقط، أي وسوم elf/script/autoload-path/config/known-bad.
-  ترتيبه: known-bad ثم config ثم autoload-path ثم elf ثم script ثم المسار.
-- حدود التقرير: القوائم تُقصّ عند 2000 (المشبوه 1000) مع `lists_truncated:true`؛ الأعداد كاملة.
-- **لقطة الأساس:** `POST /api/baseline` يأخذ قائمة آخر فحص مكتمل في نفس تشغيل السيرفر ويكتب
-  `baseline.json` (`{time, time_epoch, files:[{path,size,mtime,sha256,big,edges,cfg,elf}]}`).
-  بعد إعادة التشغيل لا يمكن إنشاء لقطة قبل فحص جديد (`409 scan first`).
+- Recursive walk (`opendir/readdir/lstat`), never follows symlinks, hashes SHA-256
+  for ≤ 1 GiB and edges-hash above that; then adds watched config files (deduped by
+  path). Files are sorted by path; duplicates removed.
+- Comparison by path: `changed` when size, mtime or sha256 differ.
+- Flags: `elf` (`\x7fELF` magic or `.elf`/`.bin` extension), `script`
+  (`.sh/.py/.js`), `autoload-path` (path contains `/payloads/`, `autoload`,
+  `OnionHEN`, `etaHEN`, `pldmgr`, or ends with `.auto_start`), `config` (from
+  `config_paths`), `known-bad` (hash in bad lists or a `known_bad_names` glob match),
+  `known-good` (hash in good lists).
+- `suspicious` = added + changed files carrying any of elf/script/autoload-path/config/
+  known-bad. Sorted by severity: known-bad → config → autoload-path → elf → script →
+  path.
+- Report list limits: 2000 items each (suspicious 1000) with
+  `lists_truncated:true`; counts stay complete.
+- **Baseline:** `POST /api/baseline` snapshots the file list of the latest completed
+  scan in the same server run into `baseline.json`
+  (`{time, time_epoch, files:[{path,size,mtime,sha256,big,edges,cfg,elf}]}`). After a
+  restart, scan again before setting a new baseline (`409 scan first`).
 
-## واجهة الويب
+## Web UI
 
-- عربية RTL / إنجليزية LTR (`?lang=ar|en`، ثم `guard_lang`، ثم `navigator.language`).
-- ثيم Gotham افتراضي + Clean (زر في الهيدر؛ `guard_theme`).
-- أقسام: نشرة الشرطة، بلاغ/تحذير المرساة، مفتاح الحماية ON/OFF، أزرار الفحص واللقطة،
-  تقدّم الفحص، بطاقتا اللقطة (مع البصمة والمرساة) وآخر فحص، عدّادات، تلميح/ملاحظة،
-  الملفات المشبوهة (مع أزرار «موثوق»/«عزل»)، العزل، الأوتولود، قوائم التغييرات (جديد/معدّل/
-  محذوف) + «ملفات الإعدادات»، قواعد الثقة (موثوق/خبيث/محلي + إعادة تحميل)، وبطاقة «الحماية
-  المتقدمة» (watch، gate، إشعارات المتصفح، فحص المنافذ، خروج).
-- استطلاع: كل 2 ثانية أثناء الفحص، وكل 10 ثوانٍ خمول، و3 ثوانٍ عند انقطاع الاتصال.
-- شاشة الدخول تظهر تلقائيًا عند 401 أو عند عدم وجود جلسة؛ تحفظ الجلسة عبر إعادة تحميل الصفحة.
-- بدون أي موارد خارجية (لا خطوط ولا صور من الإنترنت): الشعار PNG base64، الأيقونات SVG/emoji.
+- Arabic (RTL) / English (LTR): `?lang=ar|en` → `localStorage["guard_lang"]` →
+  `navigator.language`. Theme: `localStorage["guard_theme"]` / `?theme=gotham|clean`
+  (Gotham default, Clean hides the city scene and calms colors).
+- Sections: Gotham hero with bulletin ticker, alert strip / anchor warning strip,
+  power switch, Scan / Set baseline, progress card, baseline card (fingerprint,
+  anchor state/buttons), last scan, counts, hint/note, suspicious files (with Trust /
+  Quarantine actions), quarantine, autoload audit, change lists + Config files,
+  trust lists (known-good/bad/local + bad-name count note), advanced protection
+  (auto watch, autoload gate, browser notifications, port check, log out), footer.
+- Polling: 2 s while scanning, 10 s idle, 3 s when disconnected.
+- Login overlay appears on 401 or when no session exists. `?key=` performs one-click
+  login; the session survives reloads via the HttpOnly cookie.
+- No external resources: PNG logo inline, SVG scene inline, icons via inline SVG/CSS.
 
-### لقطات v0.3 (`docs/screenshots/`)
+Screenshots in `docs/screenshots/` (v0.3.1 UI; the version badge now reads v0.3.2):
+- `ar-desktop-full.png`, `en-desktop-full.png` — full page.
+- `ar-desktop-1280x900.png`, `en-desktop-1280x900.png` — above-the-fold with the
+  Gotham hero.
+- `ar-clean-full.png` — Clean theme.
+- `ar-anchor-warning.png` — baseline anchor mismatch warning.
+- `ar-login.png` — login screen.
+- `ar-mobile-full.png`, `en-mobile-full.png`, `ar-mobile-390x844.png`,
+  `en-mobile-390x844.png` — phone layouts.
+- `docs/logo.png` — logo (512×512, transparent).
+- `docs/gotham-scene.svg` — source of the Gotham city illustration.
 
-- `ar-desktop-full.png`, `en-desktop-full.png` — الصفحة كاملة (عربي/إنجليزي، ثيم Gotham).
-- `ar-desktop-1280x900.png`, `en-desktop-1280x900.png` — أعلى الصفحة 1280×900.
-- `ar-clean-full.png` — ثيم Clean.
-- `ar-anchor-warning.png` — تحذير اختلاف المرساة.
-- `ar-login.png` — شاشة الدخول.
-- `ar-mobile-390x844.png`, `en-mobile-390x844.png`, `ar-mobile-full.png`, `en-mobile-full.png` — الجوال.
-- `docs/logo.png` — الشعار (512×512، شفاف).
-- `docs/gotham-scene.svg` — مصدر رسم مدينة جوثام (v0.3.1، مستخدم في الـHero والخلفية).
+## Tests (`make test`)
 
-## الاختبار (`make test`)
+`tests/host-test.sh` runs `build/guard-host` on `127.0.0.1:17xxx` with temporary
+data and fixtures and verifies **57 checks** through curl + python3:
 
-`tests/host-test.sh` يشغّل `build/guard-host` على `127.0.0.1:17xxx` مع بيانات وفيكستشرات
-مؤقتة، ويتحقق عبر `curl` + `python3` من 56 فحصًا:
+1. Auth: 32-hex `api_key`; `/api/auth` public; 401 without key; wrong login 401; login
+   sets `Set-Cookie` (`HttpOnly`, `SameSite=Strict`); cookie and `?key=` work;
+   `/api/auth` with cookie reports authenticated.
+2. Initial status fields (version, ports, watch/gate/alert, empty baseline digest).
+3. 409 before scan; 400 invalid `/api/enabled` body.
+4. First scan: 5 files (3 roots + 2 configs), no baseline; report added=5,
+   suspicious=4, config flags, hashes vs hashlib, ordering.
+5. Baseline: files=5, `sha256` equals SHA-256(baseline.json), cfg/edges fields.
+6. Enabled toggle persistence and `guard.ini` preservation.
+7. Autoload audit fixture (`GUARD_SYSROOT`): present/missing, hashes, OnionHEN
+   `.auto_start`, etaHEN daemons, summary.
+8. Rule seeds (498 known-good, 0 bad, local=0) and `/api/rules/reload`.
+9. Filesystem + config + rule changes → second scan: added=1 changed=2 removed=1
+   suspicious=3 (known-bad first, config, then known-good elf), prev data correct.
+10. `POST /api/trust` writes `local_good.txt`, duplicate, invalid hash.
+11. 404/405, HEAD/Content-Length, UI strings, embedded logo data URI, Gotham/Clean/
+    login/anchor/watch/gate/ports, reduced-motion CSS.
+12. Quarantine: move, identical bytes + meta, restore, delete, `/etc/passwd` rejected.
+13. Gate: baseline, enable, new ELF quarantined before report, clean counts +
+    `gated[]`, quarantine reason `gate`, alert kind `gate`.
+14. Port probe: own port open+expected, scanned > 40.
+15. Port fallback: second instance on busy port walks +1.
+16. Re-baseline + boot auto-scan clean; enabled=0: no boot scan, manual scan works.
+17. Sparse > 1 GiB file: big+edges hash equals SHA-256(16 MiB + 16 MiB), ~32 MiB
+    hashed.
+18. Watch mode (interval 1 s): change triggers automatic scan and live alert; disable.
+19. Known-bad names: seeded `known_bad_names.txt`, a file named
+    `GoldHEN_v2.0.1b.bin` is flagged `known-bad`, a normal file is untouched.
 
-1. **المصادقة:** تولّد `api_key` بطول 32؛ `/api/auth` عام؛ `/api/status` بدون مفتاح 401؛
-   تسجيل دخول خاطئ 401؛ صحيح يضع `Set-Cookie` (`HttpOnly`, `SameSite=Strict`)؛ الكوكي
-   و`?key=` يعملان؛ `/api/auth` بالكوكي `authenticated=true`.
-2. الحالة الأولية (الإصدار، الجذر/المنفذ، watch/gate/alert/baseline_sha256 فارغة).
-3. 409 قبل الفحص، 400 لجسم `/api/enabled` غير صالح.
-4. الفحص الأول: 5 ملفات (3 جذور + 2 إعدادات)، لا لقطة؛ التقرير: added=5، suspicious=4،
-   وسوم `config` لملفَي الإعدادات، هاش a.txt/fake.elf يطابق hashlib، وترتيب المسارات.
-5. اللقطة: files=5، `sha256` = SHA-256(baseline.json)، حقول cfg/edges.
-6. تبديل enabled مع حفظ التعليقات/المفاتيح في guard.ini.
-7. تدقيق الأوتولود من فيكستشر `GUARD_SYSROOT` (pldmgr موجود/مفقود، OnionHEN
-   `x.elf.auto_start`، etaHEN daemons، الملخص).
-8. بذرة القواعد (24 known-good، 0 bad، local=0) ثم تعديل + إعادة تحميل.
-9. تغيير ملفات + إعداد (`pldmgr_config.txt`) + قواعد → فحص ثانٍ: added=1 changed=2 removed=1
-   suspicious=3 (new.elf المعروف خبيثًا أولًا، ثم الإعداد، ثم fake.elf)، prev صحيح.
-10. `POST /api/trust` (كتابة local_good، منع التكرار، رفض الهاش غير الصالح) → `/api/rules`.
-11. 404/405 وHEAD للواجهة (content-length) + وجود نصوص عربي/إنجليزي، الشعار data URI،
-    Gotham/Clean/login/anchor/watch/gate/ports، `prefers-reduced-motion`.
-12. العزل: نقل `new.elf` + التحقق من meta/البايتات المطابقة، استرجاع، حذف، رفض `/etc/passwd`.
-13. البوابة: لقطة ثم gate=1 ثم ELF جديد → يُعزل، التقرير نظيف + `gated[]`، سبب `gate`، تنبيه.
-14. فحص المنافذ: منفذ الحارس نفسه مفتوح ومتوقع، scanned>40.
-15. fallback المنفذ (MAIN مشغول → +1).
-16. إعادة لقطة + فحص تلقائي عند الإقلاع نظيف؛ ثم enabled=0: لا فحص تلقائي واليدوي يعمل.
-17. ملف sparse >1 GiB: `big+edges`، هاش = SHA-256(16MiB+16MiB)، قراءة ~32 MiB.
-18. watch: تفعيل (interval=1) → تغيير ملف → فحص تلقائي + تنبيه؛ ثم إيقاف.
+## Security model & limitations (v0.3.2)
 
-## نموذج الأمان والقيود (v0.3)
-
-- **ما يحمي منه:** مستخدم/سكربت على الشبكة المحلية أو Tailscale يعبث بالـAPI (الآن يحتاج مفتاحًا
-  128-بت أو كوكي جلسة)؛ تعديل/استبدال ملفات الهومبري والإعدادات بين الفحوصات؛ بيلود جديد
-  غير موثوق في مسارات الأوتولود (عزل/بوابة)؛ استبدال `baseline.json` (مرساة خارجية على جهاز آخر
-  ببصمة SHA-256)؛ ملفات ضخمة بلا بصمة (هاش أطراف)؛ منافذ غير متوقعة (فحص محلي).
-- **ما لا يحمي منه (بصراحة):** أي payload محلي يعمل بـroot على الكونسول يستطيع قراءة
-  `guard.ini` (فيه `api_key`)، تعطيل العملية، تعديل ملفاتها أو ملف `baseline.json`. المرساة
-  الرقمية تكشف التلاعب لكنها لا تمنعه؛ وليس هنا كيرنل/هوكات. البوابة ليست «قبل التشغيل» إلا
-  إذا شُغّل الحارس أولًا في `autoload.txt`. الإشعارات تعمل فقط وهذه الصفحة مفتوحة في المتصفح.
-- **الواجهة HTML عامة** (فيها نصوص فقط) — كل بيانات الحالة/الـAPI محمية.
-- **بدون TLS:** المفتاح/الكوكي يمران بنص واضح على الشبكة المحلية/Tailscale — لا تفتح المنفذ
-  للإنترنت؛ Tailscale يشفر النفق.
-- **mtime بدقة الثواني**؛ التغيير داخل نفس الثانية يُكتشف بالهاش عندما يُعاد الفحص.
-- **لا استدعاءات خارجية** ولا تحديث ذاتي من GitHub؛ تحديث القوائم يدوي (سكربت + rebase/trust).
-- **قيود البوابة:** تعزل الجديد/المتغيّر فقط مع وجود لقطة؛ لا تعزل known-good ولا ملفات ليست
-  ELF/سكربت؛ لا تعمل على ملفات خارج مسارات الأوتولود.
-- **آخر تحديث:** 2026-12-24.
+- **Protects against:** LAN/Tailscale callers tampering with the API (now require a
+  128-bit key or session cookie); tampering with homebrew/payload files or watched
+  configs between scans; new unverified payloads in autoload paths (quarantine/gate);
+  `baseline.json` swapped outside the guard (external SHA-256 anchor on another
+  device); huge files without a fingerprint (edge hash); unexpected listening ports
+  (probe).
+- **Does not protect against (honestly):** a local payload running as root on the
+  console can read `guard.ini` (including `api_key`), stop the process, or modify
+  its data and `baseline.json`. The anchor detects tampering but cannot prevent it.
+  There are no kernel hooks here. The gate is not a true pre-execution barrier unless
+  the guard runs first in `autoload.txt`. Browser notifications only fire while the
+  UI page is open.
+- **The UI HTML is public** (labels only); all state/API data is protected.
+- **No TLS:** the key/cookie travel in clear text on the LAN/Tailscale — never expose
+  the port to the internet. Tailscale encrypts its tunnel.
+- **mtime has 1-second resolution**; same-second rewrites are caught by the sha256
+  comparison when scanned again.
+- **No external calls / no self-update over the network**; trust seeds are refreshed
+  manually by the script and embedded at build time.
+- **Known-bad hashes are empty on purpose** until a verifiable public malicious
+  payload hash exists; use `known_bad_names.txt`, `local_bad.txt`, and
+  `POST /api/trust` for your own confirmed findings.
+- **Gate limits:** only with a baseline; only ELF/script files; only autoload paths;
+  known-good files are skipped.
+- **Last updated:** 2026-12-24.

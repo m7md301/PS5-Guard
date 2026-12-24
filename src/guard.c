@@ -89,6 +89,11 @@ extern unsigned char GUARD_RULES_KNOWN_GOOD[];
 extern unsigned int  GUARD_RULES_KNOWN_GOOD_len;
 extern unsigned char GUARD_RULES_KNOWN_BAD[];
 extern unsigned int  GUARD_RULES_KNOWN_BAD_len;
+extern unsigned char GUARD_RULES_KNOWN_BAD_NAMES[];
+extern unsigned int  GUARD_RULES_KNOWN_BAD_NAMES_len;
+
+#define GUARD_MAX_BAD_NAMES 256
+#define GUARD_BAD_NAME_LEN  120
 
 typedef struct {
     char    *path;
@@ -1402,6 +1407,102 @@ static int ruleset_has(const ruleset *r, const char *sha)
     return bsearch(sha, r->v, r->n, sizeof(r->v[0]), cmp_sha) != NULL;
 }
 
+/* ---- known-bad file-name patterns (rules/known_bad_names.txt) -------- */
+
+static char g_bad_names[GUARD_MAX_BAD_NAMES][GUARD_BAD_NAME_LEN];
+static int  g_bad_names_n;
+static pthread_mutex_t NAME_MU = PTHREAD_MUTEX_INITIALIZER;
+
+static int glob_match_ci(const char *pat, const char *str)
+{
+    while (*pat) {
+        if (*pat == '*') {
+            while (*pat == '*')
+                pat++;
+            if (!*pat)
+                return 1;
+            for (;;) {
+                if (glob_match_ci(pat, str))
+                    return 1;
+                if (!*str)
+                    return 0;
+                str++;
+            }
+        }
+        if (!*str)
+            return 0;
+        if (*pat != '?' &&
+            tolower((unsigned char)*pat) != tolower((unsigned char)*str))
+            return 0;
+        pat++;
+        str++;
+    }
+    return *str == '\0';
+}
+
+static void bad_names_load(void)
+{
+    char  path[GUARD_MAX_PATH + 48];
+    FILE *f;
+    char  line[256];
+
+    snprintf(path, sizeof(path), "%s/rules/known_bad_names.txt", G.data_dir);
+    f = fopen(path, "r");
+    pthread_mutex_lock(&NAME_MU);
+    g_bad_names_n = 0;
+    if (f) {
+        while (g_bad_names_n < GUARD_MAX_BAD_NAMES && fgets(line, sizeof(line), f)) {
+            char *p = line;
+            size_t k = 0;
+
+            while (*p && isspace((unsigned char)*p))
+                p++;
+            if (!*p || *p == '#')
+                continue;
+            while (*p && !isspace((unsigned char)*p) && k + 1 < GUARD_BAD_NAME_LEN)
+                g_bad_names[g_bad_names_n][k++] =
+                    (char)tolower((unsigned char)*p++);
+            if (k == 0)
+                continue;
+            g_bad_names[g_bad_names_n][k] = '\0';
+            g_bad_names_n++;
+        }
+        fclose(f);
+    }
+    pthread_mutex_unlock(&NAME_MU);
+}
+
+static int bad_name_match(const char *path)
+{
+    const char *base = strrchr(path ? path : "", '/');
+    char        low[GUARD_BAD_NAME_LEN];
+    size_t      i;
+    int         hit = 0;
+
+    base = base ? base + 1 : (path ? path : "");
+    for (i = 0; base[i] && i + 1 < sizeof(low); i++)
+        low[i] = (char)tolower((unsigned char)base[i]);
+    low[i] = '\0';
+
+    pthread_mutex_lock(&NAME_MU);
+    for (i = 0; i < (size_t)g_bad_names_n && !hit; i++) {
+        if (glob_match_ci(g_bad_names[i], low))
+            hit = 1;
+    }
+    pthread_mutex_unlock(&NAME_MU);
+    return hit;
+}
+
+static int bad_names_count(void)
+{
+    int n;
+
+    pthread_mutex_lock(&NAME_MU);
+    n = g_bad_names_n;
+    pthread_mutex_unlock(&NAME_MU);
+    return n;
+}
+
 /* ---- flags ------------------------------------------------------------ */
 
 static int ends_with_ci(const char *s, const char *suffix)
@@ -1450,6 +1551,8 @@ static int compute_flags(const guard_file *f, const ruleset *bad,
         fl |= GF_AUTOLOAD;
     if (f->cfg)
         fl |= GF_CONFIG;
+    if (bad_name_match(path))
+        fl |= GF_KNOWN_BAD;
     if (f->sha[0]) {
         if (ruleset_has(bad, f->sha))
             fl |= GF_KNOWN_BAD;
@@ -1675,10 +1778,12 @@ static int hash_meta(const char *path, uint64_t size, char sha[65],
 }
 
 static int al_rules_flags(const ruleset *bad, const ruleset *good,
-                          const char *sha)
+                          const char *sha, const char *name)
 {
     int fl = 0;
 
+    if (name && bad_name_match(name))
+        fl |= GF_KNOWN_BAD;
     if (sha && sha[0]) {
         if (ruleset_has(bad, sha))
             fl |= GF_KNOWN_BAD;
@@ -1768,7 +1873,7 @@ static void al_collect_dir(const char *root, const char *rel, int depth,
             if (!elf && (has_ext(name, "elf") || has_ext(name, "bin")))
                 elf = 1;
             al_list_push(out, name, size, sha, elf, edges,
-                         al_rules_flags(bad, good, sha));
+                         al_rules_flags(bad, good, sha, name));
         }
     }
     closedir(d);
@@ -2043,17 +2148,20 @@ int guard_rules_json(jbuf *b)
     char     pbad[GUARD_MAX_PATH + 48];
     char     lgood[GUARD_MAX_PATH + 48];
     char     lbad[GUARD_MAX_PATH + 48];
+    char     pnames[GUARD_MAX_PATH + 48];
     char     ug[64] = "", ub[64] = "", uu[64] = "";
     ruleset  good, bad, lgo, lbd;
-    struct stat sg, sb, slg, slb;
-    int      hg, hb, hlg, hlb;
-    int64_t  tg = 0, tb = 0, tlg = 0, tlb = 0, tu;
+    struct stat sg, sb, slg, slb, sn;
+    int      hg, hb, hlg, hlb, hn;
+    int64_t  tg = 0, tb = 0, tlg = 0, tlb = 0, tn = 0, tu;
 
+    bad_names_load();
     pthread_mutex_lock(&MU);
     snprintf(pgood, sizeof(pgood), "%s/rules/known_good.txt", G.data_dir);
     snprintf(pbad, sizeof(pbad), "%s/rules/known_bad.txt", G.data_dir);
     snprintf(lgood, sizeof(lgood), "%s/rules/local_good.txt", G.data_dir);
     snprintf(lbad, sizeof(lbad), "%s/rules/local_bad.txt", G.data_dir);
+    snprintf(pnames, sizeof(pnames), "%s/rules/known_bad_names.txt", G.data_dir);
     trust_rules_load(&good, &bad);
     rules_load(&lgo, lgood);
     rules_load(&lbd, lbad);
@@ -2063,19 +2171,23 @@ int guard_rules_json(jbuf *b)
     hb = stat(pbad, &sb) == 0;
     hlg = stat(lgood, &slg) == 0;
     hlb = stat(lbad, &slb) == 0;
+    hn = stat(pnames, &sn) == 0;
     if (hg) { tg = (int64_t)sg.st_mtime; fmt_local(tg, ug, sizeof(ug)); }
     if (hb) { tb = (int64_t)sb.st_mtime; fmt_local(tb, ub, sizeof(ub)); }
     if (hlg) tlg = (int64_t)slg.st_mtime;
     if (hlb) tlb = (int64_t)slb.st_mtime;
+    if (hn) tn = (int64_t)sn.st_mtime;
     tu = tg;
     if (tb > tu) tu = tb;
     if (tlg > tu) tu = tlg;
     if (tlb > tu) tu = tlb;
+    if (tn > tu) tu = tn;
     if (tu > 0)
         fmt_local(tu, uu, sizeof(uu));
 
     jb_puts(b, "{\"ok\":true");
     jb_printf(b, ",\"known_good\":%zu,\"known_bad\":%zu", good.n, bad.n);
+    jb_printf(b, ",\"known_bad_names\":%d", bad_names_count());
     jb_printf(b, ",\"local_good\":%zu,\"local_bad\":%zu", lgo.n, lbd.n);
     jb_puts(b, ",\"updated\":");
     jb_str(b, uu);
@@ -2088,6 +2200,8 @@ int guard_rules_json(jbuf *b)
     jb_str(b, lgood);
     jb_puts(b, ",\"local_bad\":");
     jb_str(b, lbad);
+    jb_puts(b, ",\"known_bad_names\":");
+    jb_str(b, pnames);
     jb_puts(b, "},\"files\":{\"known_good\":");
     emit_rule_file(b, pgood);
     jb_puts(b, ",\"known_bad\":");
@@ -2096,6 +2210,8 @@ int guard_rules_json(jbuf *b)
     emit_rule_file(b, lgood);
     jb_puts(b, ",\"local_bad\":");
     emit_rule_file(b, lbad);
+    jb_puts(b, ",\"known_bad_names\":");
+    emit_rule_file(b, pnames);
     jb_puts(b, "}}");
 
     ruleset_free(&good);
@@ -3048,6 +3164,10 @@ int guard_init(const guard_options *opt)
                     GUARD_RULES_KNOWN_GOOD_len);
     seed_rules_file(rules_dir, "known_bad.txt", GUARD_RULES_KNOWN_BAD,
                     GUARD_RULES_KNOWN_BAD_len);
+    seed_rules_file(rules_dir, "known_bad_names.txt",
+                    GUARD_RULES_KNOWN_BAD_NAMES,
+                    GUARD_RULES_KNOWN_BAD_NAMES_len);
+    bad_names_load();
 
     baseline_load();
     report_load();
