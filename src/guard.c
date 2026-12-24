@@ -21,6 +21,7 @@
  */
 #define _GNU_SOURCE
 #include "guard.h"
+#include "elfscan.h"
 #include "sha256.h"
 
 #include <ctype.h>
@@ -82,7 +83,8 @@
 #define GF_KNOWN_BAD   0x08
 #define GF_KNOWN_GOOD  0x10
 #define GF_CONFIG      0x20
-#define GF_SUSPICIOUS  (GF_ELF | GF_SCRIPT | GF_AUTOLOAD | GF_KNOWN_BAD | GF_CONFIG)
+#define GF_ELF_RISK    0x40
+#define GF_SUSPICIOUS  (GF_ELF | GF_SCRIPT | GF_AUTOLOAD | GF_KNOWN_BAD | GF_CONFIG | GF_ELF_RISK)
 
 /* Rule seeds embedded by the Makefile (xxd -i over the rules/ text files). */
 extern unsigned char GUARD_RULES_KNOWN_GOOD[];
@@ -104,6 +106,7 @@ typedef struct {
     int      edges;        /* sha = SHA-256(first16MiB + last16MiB) */
     int      cfg;          /* watched config file (not under a root) */
     int      elf;          /* content starts with 0x7f ELF */
+    guard_elfinfo *ei;     /* deep ELF inspection (NULL unless analyzed) */
 } guard_file;
 
 typedef struct {
@@ -180,6 +183,8 @@ typedef struct {
     char       baseline_time[64];
     int64_t    baseline_epoch;
     char       baseline_sha256[65];
+    char       baseline_hmac[65];   /* HMAC-SHA256 over the baseline digest */
+    char       hmac_key_hex[68];    /* local 32-byte key (hex), 0600 file */
 
     guard_list last_files;     /* latest completed scan (this run) */
     int        has_scan;
@@ -524,8 +529,10 @@ static void glist_free(guard_list *l)
 
     if (!l)
         return;
-    for (i = 0; i < l->n; i++)
+    for (i = 0; i < l->n; i++) {
         free(l->v[i].path);
+        guard_elf_free(l->v[i].ei);
+    }
     free(l->v);
     memset(l, 0, sizeof(*l));
 }
@@ -544,6 +551,12 @@ static int glist_push(guard_list *l, const guard_file *f)
     l->v[l->n] = *f;
     l->v[l->n].path = strdup(f->path ? f->path : "");
     if (!l->v[l->n].path) {
+        memset(&l->v[l->n], 0, sizeof(l->v[l->n]));
+        return -1;
+    }
+    l->v[l->n].ei = guard_elf_dup(f->ei);
+    if (f->ei && !l->v[l->n].ei) {
+        free(l->v[l->n].path);
         memset(&l->v[l->n], 0, sizeof(l->v[l->n]));
         return -1;
     }
@@ -1208,6 +1221,187 @@ static void baseline_load(void)
         fmt_local(ep, G.baseline_time, sizeof(G.baseline_time));
 }
 
+/* ---- baseline HMAC ---------------------------------------------------- */
+
+static int is_hex64(const char *s)
+{
+    int i;
+
+    for (i = 0; i < 64; i++)
+        if (hex_nib((unsigned char)s[i]) < 0)
+            return 0;
+    return 1;
+}
+
+/* Load <data>/hmac.key (64 hex chars, 0600) or create it once. */
+static void hmac_key_load(void)
+{
+    char   path[GUARD_MAX_PATH + 32];
+    char  *buf;
+    size_t len = 0;
+
+    snprintf(path, sizeof(path), "%s/hmac.key", G.data_dir);
+    buf = read_file_all(path, 256, &len);
+    if (buf && len >= 64 && is_hex64(buf)) {
+        memcpy(G.hmac_key_hex, buf, 64);
+        G.hmac_key_hex[64] = '\0';
+        free(buf);
+        chmod(path, 0600);
+        return;
+    }
+    free(buf);
+    random_hex(G.hmac_key_hex, 32);
+    {
+        char line[80];
+        char err[128] = "";
+        int  n = snprintf(line, sizeof(line), "%s\n", G.hmac_key_hex);
+
+        if (write_file_atomic(path, line, (size_t)n, err, sizeof(err)) != 0)
+            printf("ps5-guard: could not persist hmac.key: %s\n", err);
+        else
+            chmod(path, 0600);
+    }
+}
+
+/* Caller holds MU (or is still single-threaded during init). */
+static void baseline_hmac_recompute(void)
+{
+    char    msg[256];
+    int     n;
+    uint8_t mac[32];
+
+    G.baseline_hmac[0] = '\0';
+    if (!G.baseline_sha256[0] || !G.hmac_key_hex[0])
+        return;
+    n = snprintf(msg, sizeof(msg), "ps5guard-baseline-v1\n%s\n%lld\n%llu\n",
+                 G.baseline_sha256, (long long)G.baseline_epoch,
+                 (unsigned long long)G.baseline.n);
+    if (n <= 0 || (size_t)n >= sizeof(msg))
+        return;
+    sha256_hmac((const uint8_t *)G.hmac_key_hex, strlen(G.hmac_key_hex),
+                (const uint8_t *)msg, (size_t)n, mac);
+    sha256_hex(mac, G.baseline_hmac);
+}
+
+/* ---- scan history (history.jsonl) ------------------------------------- */
+
+#define GUARD_HISTORY_MAX (512u * 1024u)
+
+static void history_append(int64_t epoch, const char *origin, uint64_t files,
+                           uint64_t bytes, int64_t elapsed_ms,
+                           const long counts[4], size_t ngated)
+{
+    char       path[GUARD_MAX_PATH + 32];
+    char       tstr[64];
+    char       line[640];
+    int        n;
+    FILE      *fp;
+    struct stat st;
+
+    fmt_local(epoch, tstr, sizeof(tstr));
+    n = snprintf(line, sizeof(line),
+                 "{\"time\":\"%s\",\"epoch\":%lld,\"origin\":\"%s\","
+                 "\"files\":%llu,\"bytes\":%llu,\"elapsed_ms\":%lld,"
+                 "\"added\":%ld,\"changed\":%ld,\"removed\":%ld,"
+                 "\"suspicious\":%ld,\"gated\":%zu}\n",
+                 tstr, (long long)epoch, origin ? origin : "manual",
+                 (unsigned long long)files, (unsigned long long)bytes,
+                 (long long)elapsed_ms, counts[0], counts[1], counts[2],
+                 counts[3], ngated);
+    if (n <= 0 || (size_t)n >= sizeof(line))
+        return;
+    snprintf(path, sizeof(path), "%s/history.jsonl", G.data_dir);
+    fp = fopen(path, "a");
+    if (!fp)
+        return;
+    fwrite(line, 1, (size_t)n, fp);
+    fclose(fp);
+    if (stat(path, &st) == 0 && (uint64_t)st.st_size > GUARD_HISTORY_MAX) {
+        /* Keep the newest half of the file, on line boundaries. */
+        char  *buf;
+        size_t len = 0;
+        size_t keep = GUARD_HISTORY_MAX / 2;
+        size_t start;
+        char   err[128] = "";
+
+        buf = read_file_all(path, 4u * 1024u * 1024u, &len);
+        if (!buf)
+            return;
+        start = len > keep ? len - keep : 0;
+        while (start < len && buf[start] != '\n')
+            start++;
+        if (start < len)
+            start++;
+        if (start < len)
+            write_file_atomic(path, buf + start, len - start, err,
+                              sizeof(err));
+        free(buf);
+    }
+}
+
+int guard_history_json(jbuf *b, int limit)
+{
+    char   path[GUARD_MAX_PATH + 32];
+    char  *buf;
+    size_t len = 0;
+    size_t *starts;
+    size_t  n = 0, i;
+    size_t  pos = 0;
+    size_t  nlines = 0;
+
+    if (limit < 1)
+        limit = 20;
+    if (limit > 200)
+        limit = 200;
+    starts = calloc((size_t)limit, sizeof(*starts));
+    if (!starts)
+        return -1;
+    snprintf(path, sizeof(path), "%s/history.jsonl", G.data_dir);
+    buf = read_file_all(path, 2u * 1024u * 1024u, &len);
+    if (buf) {
+        while (pos < len) {
+            size_t s = pos, e;
+
+            while (pos < len && buf[pos] != '\n')
+                pos++;
+            e = pos;
+            if (pos < len)
+                pos++;
+            while (s < e && (buf[s] == ' ' || buf[s] == '\t'))
+                s++;
+            while (e > s && (buf[e - 1] == '\r' || buf[e - 1] == ' '))
+                e--;
+            if (e > s + 1 && buf[s] == '{' && buf[e - 1] == '}') {
+                starts[nlines % (size_t)limit] = s;
+                /* store lengths in the low bits is messy: re-scan below */
+                buf[e] = '\0';
+                /* Also remember the end in a parallel trick: encode end by
+                 * keeping a second array is simpler, so store e-s(-1) in
+                 * the upper 32 bits is not portable. Instead, since every
+                 * line is NUL terminated now, emit by strlen from start. */
+                nlines++;
+            }
+        }
+        jb_puts(b, "{\"ok\":true,\"count\":");
+        jb_printf(b, "%zu,\"history\":[", nlines);
+        for (i = 0; i < nlines && i < (size_t)limit; i++) {
+            size_t idx = (nlines - 1 - i) % (size_t)limit; /* newest first */
+            const char *s = buf + starts[idx];
+
+            if (i)
+                jb_putc(b, ',');
+            jb_puts(b, s);
+        }
+        jb_puts(b, "]}\n");
+        free(buf);
+    } else {
+        jb_puts(b, "{\"ok\":true,\"count\":0,\"history\":[]}\n");
+    }
+    free(starts);
+    (void)n;
+    return b->oom ? -1 : 0;
+}
+
 /* Top-level metadata from a previously written report.json. */
 static void report_meta_load(const char *buf, size_t len)
 {
@@ -1559,6 +1753,8 @@ static int compute_flags(const guard_file *f, const ruleset *bad,
         if (ruleset_has(good, f->sha))
             fl |= GF_KNOWN_GOOD;
     }
+    if (f->ei && f->ei->score >= GUARD_ELF_RISK_SCORE)
+        fl |= GF_ELF_RISK;
     return fl;
 }
 
@@ -1609,6 +1805,7 @@ static void emit_flags(jbuf *b, int flags)
     EMIT_FLAG(GF_CONFIG, "config");
     EMIT_FLAG(GF_KNOWN_BAD, "known-bad");
     EMIT_FLAG(GF_KNOWN_GOOD, "known-good");
+    EMIT_FLAG(GF_ELF_RISK, "elf-risk");
 #undef EMIT_FLAG
     jb_putc(b, ']');
 }
@@ -2125,6 +2322,347 @@ int guard_autoload_json(jbuf *b)
     return b->oom ? -1 : 0;
 }
 
+/* ---- system audit: appmeta/app param.json + USB mounts ---------------- */
+
+#define SA_MAX_TITLES 192
+#define SA_MAX_ISSUES 256
+#define SA_MAX_UNREG  64
+
+typedef struct {
+    char id[16];
+    char name[160];
+    char cid[128];
+    char ver[48];
+    char app_cid[128];
+    char app_ver[48];
+    int  has_meta;
+    int  has_app;
+    int  flag_cid;
+    int  flag_ver;
+    int  flag_dup;
+} sa_title;
+
+typedef struct {
+    char id[16];
+    char kind[32];
+    char detail[192];
+} sa_issue;
+
+static int sa_title_id(const char *name)
+{
+    size_t i;
+
+    if (!name || strlen(name) != 9)
+        return 0;
+    for (i = 0; i < 4; i++)
+        if (!(name[i] >= 'A' && name[i] <= 'Z'))
+            return 0;
+    for (i = 4; i < 9; i++)
+        if (!(name[i] >= '0' && name[i] <= '9'))
+            return 0;
+    return 1;
+}
+
+/* First "key":"value" string in a JSON buffer (escapes: \\ and \"). */
+static int json_peek_str(const char *buf, const char *key, char *out,
+                         size_t outsz)
+{
+    char        pat[64];
+    const char *p;
+    size_t      o = 0;
+
+    if (!buf || !out || outsz == 0)
+        return -1;
+    out[0] = '\0';
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    p = strstr(buf, pat);
+    if (!p)
+        return -1;
+    p += strlen(pat);
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')
+        p++;
+    if (*p != ':')
+        return -1;
+    p++;
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')
+        p++;
+    if (*p != '"')
+        return -1;
+    p++;
+    while (*p && *p != '"' && o + 1 < outsz) {
+        if (*p == '\\' && p[1]) {
+            p++;
+            if (*p == 'n' || *p == 't' || *p == 'r')
+                out[o++] = ' ';
+            else
+                out[o++] = *p;
+            p++;
+            continue;
+        }
+        out[o++] = *p++;
+    }
+    out[o] = '\0';
+    return 0;
+}
+
+static void sa_issue_add(sa_issue *iss, int *n, const char *id,
+                         const char *kind, const char *detail)
+{
+    if (*n >= SA_MAX_ISSUES)
+        return;
+    memset(&iss[*n], 0, sizeof(iss[*n]));
+    copy_str(iss[*n].id, sizeof(iss[*n].id), id ? id : "");
+    copy_str(iss[*n].kind, sizeof(iss[*n].kind), kind ? kind : "");
+    copy_str(iss[*n].detail, sizeof(iss[*n].detail), detail ? detail : "");
+    (*n)++;
+}
+
+static int sa_cmp_id(const void *a, const void *b)
+{
+    const sa_title *x = a, *y = b;
+
+    return strcmp(x->id, y->id);
+}
+
+int guard_sysaudit_json(jbuf *b)
+{
+    sa_title  titles[SA_MAX_TITLES];
+    sa_issue  issues[SA_MAX_ISSUES];
+    char      unreg[SA_MAX_UNREG][16];
+    char      appnames[SA_MAX_TITLES][16];
+    char      root[GUARD_MAX_PATH + 32];
+    char      path[GUARD_MAX_PATH + 96];
+    char     *buf;
+    size_t    len, i;
+    int       nt = 0, ni = 0, nu = 0, nap = 0;
+    DIR      *d;
+    struct dirent *de;
+
+    memset(titles, 0, sizeof(titles));
+    memset(issues, 0, sizeof(issues));
+
+    snprintf(root, sizeof(root), "%s/user/appmeta", G.sysroot);
+    d = opendir(root);
+    if (d) {
+        while ((de = readdir(d)) != NULL && nt < SA_MAX_TITLES) {
+            if (!sa_title_id(de->d_name))
+                continue;
+            memset(&titles[nt], 0, sizeof(titles[nt]));
+            copy_str(titles[nt].id, sizeof(titles[nt].id), de->d_name);
+            snprintf(path, sizeof(path), "%s/%s/param.json", root,
+                     de->d_name);
+            buf = read_file_all(path, 65536, &len);
+            if (buf) {
+                char tid[16] = "";
+
+                titles[nt].has_meta = 1;
+                json_peek_str(buf, "titleName", titles[nt].name,
+                              sizeof(titles[nt].name));
+                json_peek_str(buf, "contentId", titles[nt].cid,
+                              sizeof(titles[nt].cid));
+                json_peek_str(buf, "contentVersion", titles[nt].ver,
+                              sizeof(titles[nt].ver));
+                if (json_peek_str(buf, "titleId", tid, sizeof(tid)) == 0 &&
+                    tid[0] && strcmp(tid, de->d_name) != 0) {
+                    char det[128];
+
+                    snprintf(det, sizeof(det), "param titleId %s != dir %s",
+                             tid, de->d_name);
+                    sa_issue_add(issues, &ni, de->d_name, "meta-titleid", det);
+                }
+                free(buf);
+            } else {
+                sa_issue_add(issues, &ni, de->d_name, "meta-param-missing",
+                             "appmeta param.json missing or unreadable");
+            }
+            nt++;
+        }
+        closedir(d);
+    }
+
+    snprintf(root, sizeof(root), "%s/user/app", G.sysroot);
+    d = opendir(root);
+    if (d) {
+        while ((de = readdir(d)) != NULL && nap < SA_MAX_TITLES) {
+            if (sa_title_id(de->d_name)) {
+                copy_str(appnames[nap], sizeof(appnames[nap]), de->d_name);
+                nap++;
+            }
+        }
+        closedir(d);
+    }
+
+    for (i = 0; i < (size_t)nt; i++) {
+        sa_title *t = &titles[i];
+
+        snprintf(path, sizeof(path), "%s/%s", root, t->id);
+        if (access(path, F_OK) == 0) {
+            t->has_app = 1;
+            snprintf(path, sizeof(path), "%s/%s/sce_sys/param.json", root,
+                     t->id);
+            buf = read_file_all(path, 65536, &len);
+            if (buf) {
+                json_peek_str(buf, "contentId", t->app_cid,
+                              sizeof(t->app_cid));
+                json_peek_str(buf, "contentVersion", t->app_ver,
+                              sizeof(t->app_ver));
+                free(buf);
+            } else {
+                sa_issue_add(issues, &ni, t->id, "app-param-missing",
+                             "app folder has no readable sce_sys/param.json");
+            }
+        }
+        if (!t->has_app)
+            sa_issue_add(issues, &ni, t->id, "app-missing",
+                         "registered in appmeta but /user/app folder missing");
+        if (t->has_meta && t->has_app && t->app_cid[0] && t->cid[0] &&
+            strcmp(t->cid, t->app_cid) != 0) {
+            char det[256];
+
+            t->flag_cid = 1;
+            snprintf(det, sizeof(det), "meta %s != app %s", t->cid,
+                     t->app_cid);
+            sa_issue_add(issues, &ni, t->id, "content-mismatch", det);
+        }
+        if (t->has_meta && t->has_app && t->app_ver[0] && t->ver[0] &&
+            strcmp(t->ver, t->app_ver) != 0) {
+            char det[128];
+
+            t->flag_ver = 1;
+            snprintf(det, sizeof(det), "meta %s != app %s", t->ver,
+                     t->app_ver);
+            sa_issue_add(issues, &ni, t->id, "version-mismatch", det);
+        }
+    }
+
+    /* app folders with no appmeta registration */
+    for (i = 0; i < (size_t)nap; i++) {
+        int found = 0, k;
+
+        for (k = 0; k < nt; k++)
+            if (strcmp(titles[k].id, appnames[i]) == 0) {
+                found = 1;
+                break;
+            }
+        if (!found && nu < SA_MAX_UNREG)
+            copy_str(unreg[nu++], 16, appnames[i]);
+    }
+
+    /* duplicate contentId across titles */
+    for (i = 0; i < (size_t)nt; i++) {
+        int k;
+
+        if (!titles[i].cid[0])
+            continue;
+        for (k = (int)i + 1; k < nt; k++) {
+            if (titles[k].cid[0] && strcmp(titles[i].cid, titles[k].cid) == 0) {
+                titles[i].flag_dup = 1;
+                titles[k].flag_dup = 1;
+                sa_issue_add(issues, &ni, titles[i].id, "duplicate-content-id",
+                             titles[k].id);
+            }
+        }
+    }
+
+    qsort(titles, (size_t)nt, sizeof(titles[0]), sa_cmp_id);
+
+    jb_puts(b, "{\"ok\":true,\"titles\":[");
+    for (i = 0; i < (size_t)nt; i++) {
+        sa_title *t = &titles[i];
+        int       first = 1;
+
+        if (i)
+            jb_putc(b, ',');
+        jb_puts(b, "{\"id\":");
+        jb_str(b, t->id);
+        jb_puts(b, ",\"name\":");
+        jb_str(b, t->name);
+        jb_puts(b, ",\"content_id\":");
+        jb_str(b, t->cid);
+        jb_puts(b, ",\"version\":");
+        jb_str(b, t->ver);
+        jb_puts(b, ",\"app_content_id\":");
+        jb_str(b, t->app_cid);
+        jb_puts(b, ",\"app_version\":");
+        jb_str(b, t->app_ver);
+        jb_printf(b, ",\"has_meta\":%s,\"has_app\":%s,\"flags\":[",
+                  t->has_meta ? "true" : "false",
+                  t->has_app ? "true" : "false");
+#define SA_FLAG(cond, name)                            \
+        do {                                           \
+            if (cond) {                                \
+                if (!first) jb_putc(b, ',');           \
+                first = 0;                             \
+                jb_puts(b, name);                      \
+            }                                          \
+        } while (0)
+        SA_FLAG(t->flag_cid, "\"content-mismatch\"");
+        SA_FLAG(t->flag_ver, "\"version-mismatch\"");
+        SA_FLAG(t->flag_dup, "\"duplicate-content-id\"");
+#undef SA_FLAG
+        jb_puts(b, "]}");
+    }
+    jb_puts(b, "],\"issues\":[");
+    for (i = 0; i < (size_t)ni; i++) {
+        if (i)
+            jb_putc(b, ',');
+        jb_puts(b, "{\"id\":");
+        jb_str(b, issues[i].id);
+        jb_puts(b, ",\"kind\":");
+        jb_str(b, issues[i].kind);
+        jb_puts(b, ",\"detail\":");
+        jb_str(b, issues[i].detail);
+        jb_putc(b, '}');
+    }
+    jb_puts(b, "],\"unregistered\":[");
+    for (i = 0; i < (size_t)nu; i++) {
+        if (i)
+            jb_putc(b, ',');
+        jb_str(b, unreg[i]);
+    }
+    jb_printf(b, "],\"summary\":{\"titles\":%d,\"issues\":%d,"
+                 "\"unregistered\":%d},", nt, ni, nu);
+
+    jb_puts(b, "\"usb\":{\"found\":[");
+    {
+        static const char *usb_paths[] = {
+            "/mnt/usb0", "/mnt/usb1", "/mnt/usb2", "/mnt/usb3",
+            "/mnt/usb4", "/mnt/usb5", "/mnt/usb6", "/mnt/usb7",
+            "/mnt/ext0", "/mnt/ext1"
+        };
+        int first = 1;
+        size_t k;
+
+        for (k = 0; k < sizeof(usb_paths) / sizeof(usb_paths[0]); k++) {
+            char up[GUARD_MAX_PATH];
+            struct stat st;
+
+            snprintf(up, sizeof(up), "%s%s", G.sysroot, usb_paths[k]);
+            if (stat(up, &st) == 0 && S_ISDIR(st.st_mode)) {
+                if (!first)
+                    jb_putc(b, ',');
+                first = 0;
+                jb_str(b, usb_paths[k]);
+            }
+        }
+    }
+    jb_puts(b, "],\"roots\":[");
+    {
+        int first = 1;
+
+        for (i = 0; i < (size_t)G.nroots; i++) {
+            if (strncmp(G.roots[i], "/mnt/", 5) == 0) {
+                if (!first)
+                    jb_putc(b, ',');
+                first = 0;
+                jb_str(b, G.roots[i]);
+            }
+        }
+    }
+    jb_puts(b, "]}}");
+    return b->oom ? -1 : 0;
+}
+
 /* ---- trust lists status ----------------------------------------------- */
 
 static void emit_rule_file(jbuf *b, const char *path)
@@ -2332,6 +2870,7 @@ int guard_trust_add(const char *sha, const char *verdict, const char *name,
 static void emit_entry(jbuf *b, const ref_entry *e)
 {
     const guard_file *f = e->f;
+    int               i;
 
     jb_puts(b, "{\"path\":");
     jb_str(b, f->path ? f->path : "");
@@ -2352,6 +2891,44 @@ static void emit_entry(jbuf *b, const ref_entry *e)
     }
     jb_puts(b, ",\"flags\":");
     emit_flags(b, e->flags);
+    if (f->ei) {
+        const guard_elfinfo *x = f->ei;
+
+        jb_puts(b, ",\"elf\":{\"score\":");
+        jb_printf(b, "%u,\"type\":%u,\"wx\":%s,\"high_sec\":%s,"
+                     "\"high_windows\":%u,\"entropy_avg\":%.2f,"
+                     "\"entropy_max\":%.2f,\"imports\":%u,\"cats\":[",
+                  (unsigned)x->score, (unsigned)x->etype,
+                  x->wx ? "true" : "false",
+                  x->high_sec ? "true" : "false",
+                  (unsigned)x->high_windows, (double)x->entropy_avg,
+                  (double)x->entropy_max, (unsigned)x->imports);
+        if (x->cats & GUARD_ELF_CAT_NET)
+            jb_puts(b, "\"net\"");
+        if (x->cats & GUARD_ELF_CAT_EXEC) {
+            if (x->cats & GUARD_ELF_CAT_NET)
+                jb_putc(b, ',');
+            jb_puts(b, "\"exec\"");
+        }
+        if (x->cats & GUARD_ELF_CAT_DBG) {
+            if (x->cats & (GUARD_ELF_CAT_NET | GUARD_ELF_CAT_EXEC))
+                jb_putc(b, ',');
+            jb_puts(b, "\"dbg\"");
+        }
+        if (x->cats & GUARD_ELF_CAT_PACK) {
+            if (x->cats & (GUARD_ELF_CAT_NET | GUARD_ELF_CAT_EXEC |
+                           GUARD_ELF_CAT_DBG))
+                jb_putc(b, ',');
+            jb_puts(b, "\"pack\"");
+        }
+        jb_puts(b, "],\"strings\":[");
+        for (i = 0; i < (int)x->nmatch; i++) {
+            if (i)
+                jb_putc(b, ',');
+            jb_str(b, x->matches[i]);
+        }
+        jb_puts(b, "]}");
+    }
     jb_putc(b, '}');
 }
 
@@ -2373,11 +2950,12 @@ static void emit_list(jbuf *b, const char *name, const rlist *l, size_t cap)
 static int severity(int flags)
 {
     if (flags & GF_KNOWN_BAD) return 0;
-    if (flags & GF_CONFIG)    return 1;
-    if (flags & GF_AUTOLOAD)  return 2;
-    if (flags & GF_ELF)       return 3;
-    if (flags & GF_SCRIPT)    return 4;
-    return 5;
+    if (flags & GF_ELF_RISK)  return 1;
+    if (flags & GF_CONFIG)    return 2;
+    if (flags & GF_AUTOLOAD)  return 3;
+    if (flags & GF_ELF)       return 4;
+    if (flags & GF_SCRIPT)    return 5;
+    return 6;
 }
 
 static int cmp_susp(const void *a, const void *b)
@@ -2433,6 +3011,7 @@ static void glist_dedupe(guard_list *l)
     for (i = 0; i < l->n; i++) {
         if (w > 0 && strcmp(l->v[w - 1].path, l->v[i].path) == 0) {
             free(l->v[i].path);
+            guard_elf_free(l->v[i].ei);
             continue;
         }
         if (w != i)
@@ -2515,7 +3094,10 @@ static void walk_file(const char *path, const struct stat *st, guard_list *out)
     progress_bytes(counted);
     if (rc != 0)
         return;
+    if (f.elf && !f.big)
+        f.ei = guard_elf_analyze(path, f.size);
     if (glist_push(out, &f) != 0) { /* OOM: skip this entry */ }
+    guard_elf_free(f.ei);
 }
 
 static void walk_dir(const char *dir, int depth, guard_list *out)
@@ -2681,6 +3263,7 @@ static size_t gate_filter(guard_list *cur, const guard_list *base,
                 copy_str(items[n].id, sizeof(items[n].id), id);
                 n++;
                 free(f->path);
+                guard_elf_free(f->ei);
                 memmove(&cur->v[i], &cur->v[i + 1],
                         (cur->n - i - 1) * sizeof(cur->v[0]));
                 cur->n--;
@@ -2969,6 +3552,11 @@ static void *scan_thread(void *arg)
     }
     pthread_mutex_unlock(&MU);
 
+    if (wr == 0) {
+        history_append(now_epoch, origin, files_n, hashed, elapsed, counts,
+                       ngated);
+    }
+
     printf("ps5-guard: scan finished: files=%llu bytes=%llu elapsed_ms=%lld%s%s\n",
            (unsigned long long)files_n, (unsigned long long)hashed,
            (long long)elapsed, wr == 0 ? "" : " error=",
@@ -3024,6 +3612,54 @@ static int start_scan_locked(const char *origin, char *err, size_t errsz)
     return 0;
 }
 
+/* Fast boot gate: before the HTTP server starts, if gate is enabled and a
+ * baseline exists, hash only the payload roots (paths containing /payloads)
+ * and quarantine new/changed untrusted ELF/script files. Full scans still
+ * include every root afterwards. */
+static void boot_gate_check(void)
+{
+    guard_list cur, base;
+    ruleset    good, bad;
+    gate_item  gated[64];
+    size_t     i, n = 0;
+    uint64_t   saved_files, saved_bytes;
+
+    if (!G.gate_enabled || !G.has_baseline)
+        return;
+    memset(&cur, 0, sizeof(cur));
+    memset(&base, 0, sizeof(base));
+    saved_files = G.files_seen;
+    saved_bytes = G.bytes_hashed;
+    for (i = 0; i < (size_t)G.nroots; i++)
+        if (strstr(G.roots[i], "/payloads"))
+            walk_dir(G.roots[i], 0, &cur);
+    G.files_seen = saved_files;
+    G.bytes_hashed = saved_bytes;
+    G.current[0] = '\0';
+    if (cur.n == 0)
+        return;
+    glist_sort(&cur);
+    glist_dedupe(&cur);
+    if (glist_copy(&base, &G.baseline) != 0) {
+        glist_free(&cur);
+        return;
+    }
+    trust_rules_load(&good, &bad);
+    n = gate_filter(&cur, &base, 1, &bad, &good, gated, 64);
+    ruleset_free(&good);
+    ruleset_free(&bad);
+    glist_free(&base);
+    glist_free(&cur);
+    if (n > 0) {
+        G.alert_seq++;
+        G.alert_epoch = (int64_t)time(NULL);
+        copy_str(G.alert_kind, sizeof(G.alert_kind), "gate");
+        G.alert_count = (int64_t)n;
+        guard_log("boot gate: quarantined %zu untrusted autoload file(s)",
+                  n);
+    }
+}
+
 /* ---- public API ------------------------------------------------------- */
 
 const char *guard_bind_addr(void)        { return G.bind; }
@@ -3032,6 +3668,7 @@ int         guard_base_port(void)        { return G.port_base; }
 int         guard_autoscan_enabled(void) { return G.autoscan_enabled; }
 int         guard_autoscan_delay_ms(void){ return G.autoscan_delay_ms; }
 const char *guard_api_key(void)          { return G.api_key; }
+const char *guard_baseline_hmac(void)    { return G.baseline_hmac; }
 const char *guard_session_token(void)    { return G.session_token; }
 int         guard_auth_required(void)    { return G.auth_required; }
 
@@ -3169,7 +3806,10 @@ int guard_init(const guard_options *opt)
                     GUARD_RULES_KNOWN_BAD_NAMES_len);
     bad_names_load();
 
+    hmac_key_load();
     baseline_load();
+    baseline_hmac_recompute();
+    boot_gate_check();
     report_load();
 
     printf("ps5-guard: data=%s sysroot=%s roots=%d configs=%d enabled=%d "
@@ -3253,6 +3893,9 @@ int guard_status_json(jbuf *b)
               G.autoscan_enabled ? "true" : "false", G.autoscan_delay_ms);
     jb_puts(b, ",\"baseline_sha256\":");
     jb_str(b, G.baseline_sha256);
+    jb_puts(b, ",\"baseline_hmac\":");
+    jb_str(b, G.baseline_hmac);
+    jb_puts(b, ",\"baseline_hmac_algo\":\"HMAC-SHA256\"");
     jb_printf(b, ",\"watch\":{\"enabled\":%s,\"interval_s\":%d,"
                  "\"last_check_epoch\":%lld,\"last_result\":",
               G.watch_enabled ? "true" : "false", G.watch_interval_s,
@@ -3435,6 +4078,7 @@ int guard_make_baseline(char *time_out, size_t time_sz, int64_t *epoch_out,
     G.has_baseline = 1;
     G.baseline_epoch = now;
     copy_str(G.baseline_time, sizeof(G.baseline_time), tstr);
+    baseline_hmac_recompute();
     G.watch_last_digest[0] = '\0';
 
     if (time_out && time_sz)

@@ -23,4 +23,8 @@ void sha256_final(sha256_ctx *ctx, uint8_t hash[32]);
 /* Lower-case hex (64 chars) + NUL. */
 void sha256_hex(const uint8_t hash[32], char out[65]);
 
+/* HMAC-SHA256 (RFC 2104): compute the 32-byte MAC of msg under key. */
+void sha256_hmac(const uint8_t *key, size_t keylen, const uint8_t *msg,
+                 size_t msglen, uint8_t out[32]);
+
 #endif /* GUARD_SHA256_H */

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Host smoke test for PS5 Guard v0.3.
+# Host smoke test for PS5 Guard v1.0.
 #
 # Drives the real host binary over HTTP with curl and checks every response
 # with python3 json asserts:
@@ -86,6 +86,24 @@ printf 'local note\n' > "$SYS/data/pldmgr/payloads/local/ps5switch/sub/readme.tx
 printf 'hidden\n' > "$SYS/data/pldmgr/payloads/local/ps5switch/.hidden"
 printf '\177ELF\002\001\001\000' > "$SYS/data/OnionHEN/payloads/x.elf.auto_start"
 printf '\177ELF\002\001\001\000' > "$SYS/data/etaHEN/daemons/util.elf"
+mkdir -p "$SYS/user/appmeta/PPSA90001" "$SYS/user/appmeta/PPSA90002" \
+         "$SYS/user/appmeta/PPSA90003" \
+         "$SYS/user/app/PPSA90001/sce_sys" "$SYS/user/app/PPSA90002/sce_sys" \
+         "$SYS/user/app/PPSA90004/sce_sys"
+cat > "$SYS/user/appmeta/PPSA90001/param.json" <<'EOF'
+{"titleId":"PPSA90001","contentId":"UP9000-PPSA90001_00-TEST000000000000","contentVersion":"1.000.000","localizedParameters":{"en-US":{"titleName":"Audit One"}}}
+EOF
+cat > "$SYS/user/appmeta/PPSA90002/param.json" <<'EOF'
+{"titleId":"PPSA90002","contentId":"UP9000-PPSA90001_00-TEST000000000000","contentVersion":"1.000.000","localizedParameters":{"en-US":{"titleName":"Audit Two"}}}
+EOF
+cat > "$SYS/user/appmeta/PPSA90003/param.json" <<'EOF'
+{"titleId":"PPSA90003","contentId":"UP9000-PPSA90003_00-TEST000000000000","contentVersion":"1.000.000","localizedParameters":{"en-US":{"titleName":"Audit Three"}}}
+EOF
+cp "$SYS/user/appmeta/PPSA90001/param.json" "$SYS/user/app/PPSA90001/sce_sys/param.json"
+sed 's/"1.000.000"/"1.000.100"/' "$SYS/user/appmeta/PPSA90002/param.json" > "$SYS/user/app/PPSA90002/sce_sys/param.json"
+cat > "$SYS/user/app/PPSA90004/sce_sys/param.json" <<'EOF'
+{"titleId":"PPSA90004","contentId":"UP9000-PPSA90004_00-TEST000000000000","contentVersion":"1.000.000","localizedParameters":{"en-US":{"titleName":"Unregistered"}}}
+EOF
 
 start_srv() { # <port> <log> [extra args...]
   port=$1; log=$2; shift 2
@@ -182,7 +200,7 @@ ST=$(curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$MAIN/api/statu
 if python3 - "$ST" "$MAIN" "$ROOTS" <<'PY'
 import json, sys
 d = json.loads(sys.argv[1]); port = int(sys.argv[2]); roots = sys.argv[3].split(",")
-assert d["ok"] is True and d["version"] == "0.3.2"
+assert d["ok"] is True and d["version"] == "1.0.0"
 assert d["enabled"] is True and d["scanning"] is False
 assert d["has_baseline"] is False and d["baseline_files"] == 0
 assert d["last_scan"]["state"] == "never"
@@ -264,15 +282,32 @@ assert json.load(open(os.path.join(data, "report.json"))) == d, "GET report != r
 PY
 then pass "first report: added=5 (incl. 2 configs, flagged config), suspicious=4, sha256 vs hashlib"; else bad "first report"; fi
 
+curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$MAIN/api/history?limit=5" > "$WORK/history1.json"
+if python3 - "$WORK/history1.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["ok"] is True and d["count"] == 1 and len(d["history"]) == 1, d
+h = d["history"][0]
+assert h["origin"] == "manual" and h["files"] == 5, h
+assert h["added"] == 5 and h["suspicious"] == 4 and h["gated"] == 0, h
+assert len(h["time"]) >= 19 and h["epoch"] > 0 and h["elapsed_ms"] >= 0, h
+PY
+then pass "scan history: first scan recorded (origin, files, counts, time)"; else bad "scan history"; fi
+
 echo "== baseline =="
 CODE=$(curl -s -H "X-API-Key: $KEY" -o "$WORK/base1.json" -w '%{http_code}' -X POST "http://127.0.0.1:$MAIN/api/baseline")
 if [ "$CODE" = "200" ] && python3 - "$WORK/base1.json" "$DATA" "$FIX" <<'PY'
-import json, sys, os, hashlib
+import json, sys, os, hashlib, hmac
 r = json.load(open(sys.argv[1])); data = sys.argv[2]; fix = sys.argv[3]
 assert r["ok"] is True and r["files"] == 5 and r["time_epoch"] > 0, r
 assert isinstance(r["time"], str) and len(r["time"]) >= 19
 raw = open(os.path.join(data, "baseline.json"), "rb").read()
 assert r["sha256"] == hashlib.sha256(raw).hexdigest(), (r.get("sha256"), len(raw))
+assert r["hmac_algo"] == "HMAC-SHA256" and len(r["hmac"]) == 64, r
+keypath = os.path.join(data, "hmac.key"); key = open(keypath).read().strip()
+assert len(key) == 64 and (os.stat(keypath).st_mode & 0o777) == 0o600
+msg = ("ps5guard-baseline-v1\n%s\n%d\n%d\n" % (r["sha256"], r["time_epoch"], r["files"])).encode()
+assert r["hmac"] == hmac.new(key.encode(), msg, hashlib.sha256).hexdigest(), r
 b = json.loads(raw)
 assert isinstance(b["time"], str) and len(b["files"]) == 5
 for e in b["files"]:
@@ -283,7 +318,7 @@ assert by["a.txt"]["sha256"] == sha_a
 assert by["fake.elf"]["size"] == 8
 assert by["autoload.txt"]["cfg"] == 1 and by["pldmgr_config.txt"]["cfg"] == 1
 PY
-then pass "POST /api/baseline -> 200 files=5 + sha256 == sha256(baseline.json); cfg entries"; else bad "baseline create ($CODE)"; fi
+then pass "POST /api/baseline -> 200 files=5 + sha256 == sha256(baseline.json); cfg entries; HMAC verified"; else bad "baseline create ($CODE)"; fi
 
 ST=$(curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$MAIN/api/status")
 if python3 - "$ST" "$WORK/base1.json" <<'PY'
@@ -292,9 +327,10 @@ d = json.loads(sys.argv[1]); r = json.load(open(sys.argv[2]))
 assert d["has_baseline"] is True and d["baseline_files"] == 5
 assert d["baseline_epoch"] == r["time_epoch"] and d["baseline_time"] == r["time"]
 assert d["baseline_sha256"] == r["sha256"] and len(d["baseline_sha256"]) == 64
+assert d["baseline_hmac"] == r["hmac"] and d["baseline_hmac_algo"] == "HMAC-SHA256"
 assert d["can_baseline"] is True
 PY
-then pass "status after baseline: has_baseline, baseline_files=5, baseline_sha256"; else bad "status after baseline"; fi
+then pass "status after baseline: has_baseline, baseline_files=5, baseline_sha256, baseline_hmac"; else bad "status after baseline"; fi
 
 echo "== enabled toggle persists in guard.ini =="
 printf '\n# custom comment kept by ps5-guard\ncustom_key=keepme\n' >> "$DATA/guard.ini"
@@ -359,6 +395,30 @@ assert ("etahen", "payloads") not in by
 assert d["summary"] == {"entries": 4, "present": 3, "missing": 1, "files": 4, "unknown_elfs": 3}, d["summary"]
 PY
 then pass "GET /api/autoload: pldmgr present/missing, hashes, OnionHEN .auto_start, etaHEN daemons, summary"; else bad "autoload audit"; fi
+
+curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$MAIN/api/sysaudit" > "$WORK/sysaudit.json"
+if python3 - "$WORK/sysaudit.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["ok"] is True, d
+t = {x["id"]: x for x in d["titles"]}
+assert set(t) == {"PPSA90001", "PPSA90002", "PPSA90003"}, sorted(t)
+one = t["PPSA90001"]
+assert one["name"] == "Audit One" and one["content_id"] != "" and one["flags"] == ["duplicate-content-id"], one
+two = t["PPSA90002"]
+assert "version-mismatch" in two["flags"] and "duplicate-content-id" in two["flags"], two["flags"]
+assert two["version"] == "1.000.000" and two["app_version"] == "1.000.100", two
+three = t["PPSA90003"]
+assert three["has_app"] is False, three
+kinds = {(i["id"], i["kind"]) for i in d["issues"]}
+assert ("PPSA90002", "version-mismatch") in kinds, kinds
+assert ("PPSA90003", "app-missing") in kinds, kinds
+assert sum(1 for _, k in kinds if k == "duplicate-content-id") >= 1, kinds
+assert "PPSA90004" in d["unregistered"], d["unregistered"]
+assert d["summary"]["titles"] == 3 and d["summary"]["unregistered"] >= 1, d["summary"]
+assert isinstance(d["usb"]["found"], list) and isinstance(d["usb"]["roots"], list)
+PY
+then pass "GET /api/sysaudit: param.json version/content mismatch, duplicates, unregistered apps, USB list"; else bad "system audit"; fi
 
 echo "== trust lists: first-run seed + /api/rules =="
 SEED_GOOD=$(python3 - "$ROOT/rules/known_good.txt" <<'PY'
@@ -909,6 +969,132 @@ PY
   kill "$NAME_PID" 2>/dev/null
 else
   bad "name-rule server did not start"
+fi
+
+echo "== deep ELF inspection (Aho-Corasick + entropy + imports) =="
+ELFFIX="$WORK/elffix"; ELFDATA="$WORK/elfdata"
+mkdir -p "$ELFFIX"
+python3 - "$ELFFIX" <<'PYELF'
+import struct, sys, os, random
+
+def mkelf(path, wx, data, imports, text):
+    ident = b"\x7fELF\x02\x01\x01" + b"\x00" * 9
+    phoff = 64
+    phentsize, phnum = 56, 1
+    shoff_pos = 0x80
+    out = bytearray(shoff_pos)
+    strtab = b"\x00"
+    offs = []
+    for n in imports:
+        offs.append(len(strtab))
+        strtab += n.encode() + b"\x00"
+    dynsym = b""
+    for o in offs:
+        dynsym += struct.pack("<IBBHQQ", o, 0, 0, 0, 0, 0)
+    text_off = 0x1000
+    data_off = (text_off + len(text) + 15) & ~15
+    str_off = (data_off + len(data) + 15) & ~15
+    sym_off = (str_off + len(strtab) + 15) & ~15
+    sh_off = (sym_off + len(dynsym) + 15) & ~15
+    total = sh_off + 5 * 64
+    out.extend(b"\x00" * (total - len(out)))
+    out[text_off:text_off + len(text)] = text
+    out[data_off:data_off + len(data)] = data
+    out[str_off:str_off + len(strtab)] = strtab
+    out[sym_off:sym_off + len(dynsym)] = dynsym
+    flags = 7 if wx else 5
+    struct.pack_into("<IIQQQQQQ", out, phoff, 1, flags, data_off, 0, 0,
+                     len(data), len(data), 0x1000)
+    shdrs = [
+        struct.pack("<IIQQQQIIQQ", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+        struct.pack("<IIQQQQIIQQ", 0, 1, 6, 0, text_off, len(text), 0, 0, 16, 0),
+        struct.pack("<IIQQQQIIQQ", 0, 1, 3, 0, data_off, len(data), 0, 0, 16, 0),
+        struct.pack("<IIQQQQIIQQ", 0, 3, 2, 0, str_off, len(strtab), 0, 0, 1, 0),
+        struct.pack("<IIQQQQIIQQ", 0, 11, 2, 0, sym_off, len(dynsym), 3, 0, 8, 24),
+    ]
+    for i, sh in enumerate(shdrs):
+        out[sh_off + i * 64:sh_off + (i + 1) * 64] = sh
+    struct.pack_into("<16sHHIQQQIHHHHHH", out, 0, ident, 3, 62, 1, 0,
+                     phoff, sh_off, 0, 64, phentsize, phnum, 64, len(shdrs), 0)
+    with open(path, "wb") as f:
+        f.write(out)
+
+mkelf(os.path.join(sys.argv[1], "benign.elf"), False, b"A" * 4096,
+      ["puts", "malloc"], b"\x90" * 64 + b"just a normal tool\x00")
+random.seed(7)
+mkelf(os.path.join(sys.argv[1], "risky.elf"), True,
+      bytes(random.getrandbits(8) for _ in range(4096)),
+      ["socket", "sceKernelLoadStartModule", "system"],
+      b"\x90" * 32 + b"/data/x\x00curl\x00")
+PYELF
+ELF_PORT=$((PORT + 7))
+if start_srv "$ELF_PORT" "$WORK/server-elf.log" --data "$ELFDATA" --roots "$ELFFIX" --config-paths "" --no-auth --no-autoscan; then
+  ELF_PID=$LAST_PID
+  CODE=$(curl -s -H "X-API-Key: $KEY" -o "$WORK/out.json" -w '%{http_code}' -X POST "http://127.0.0.1:$ELF_PORT/api/scan")
+  ST=$(wait_scan "$ELF_PORT" 100) || ST=""
+  curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$ELF_PORT/api/report" > "$WORK/report-elf.json"
+  if [ "$CODE" = "202" ] && python3 - "$WORK/report-elf.json" <<'PYELF'
+import json, os, sys
+d = json.load(open(sys.argv[1]))
+assert d["files"] == 2, d["files"]
+entries = {os.path.basename(e["path"]): e for e in d["suspicious"] + d["added"]}
+b = entries["benign.elf"]
+r = entries["risky.elf"]
+assert "elf" in b["flags"], b["flags"]
+assert b["elf"]["wx"] is False and b["elf"]["high_sec"] is False, b["elf"]
+assert b["elf"]["score"] < 4 and "elf-risk" not in b["flags"], b["elf"]
+assert r["elf"]["wx"] is True and r["elf"]["high_sec"] is True, r["elf"]
+assert r["elf"]["score"] >= 6, r["elf"]
+assert r["elf"]["imports"] == 3, r["elf"]
+assert "net" in r["elf"]["cats"] and "exec" in r["elf"]["cats"], r["elf"]["cats"]
+assert "socket" in r["elf"]["strings"], r["elf"]["strings"]
+assert r["elf"]["entropy_max"] > 7.2, r["elf"]["entropy_max"]
+assert "elf-risk" in r["flags"], r["flags"]
+PYELF
+  then pass "deep ELF: risky.elf flagged (wx, high entropy, imports, strings), benign.elf clean"
+  else bad "deep ELF analysis"; fi
+  kill "$ELF_PID" 2>/dev/null
+else
+  bad "ELF server did not start"
+fi
+
+echo "== fast boot gate (before any scan starts) =="
+GGFIX="$WORK/bootgate/root/payloads"; GGDATA="$WORK/bootgate/data"
+mkdir -p "$GGFIX"
+printf '\177ELF\002\001\001\000' > "$GGFIX/old.elf"
+if start_srv "$ELF_PORT" "$WORK/server-bg1.log" --data "$GGDATA" --roots "$GGFIX" --config-paths "" --no-auth --no-autoscan; then
+  BG_PID=$LAST_PID
+  curl -s -H "X-API-Key: $KEY" -o /dev/null -X POST "http://127.0.0.1:$ELF_PORT/api/scan"
+  wait_scan "$ELF_PORT" 100 >/dev/null 2>&1 || true
+  CODEB=$(curl -s -H "X-API-Key: $KEY" -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$ELF_PORT/api/baseline")
+  kill "$BG_PID" 2>/dev/null
+  wait "$BG_PID" 2>/dev/null
+  printf '\177ELF\002\001\001\000' > "$GGFIX/new.elf"
+  sed -i 's/^gate=0$/gate=1/' "$GGDATA/guard.ini"
+  if [ "$CODEB" = "200" ] && start_srv "$ELF_PORT" "$WORK/server-bg2.log" --data "$GGDATA" --roots "$GGFIX" --config-paths "" --no-auth --no-autoscan; then
+    BG_PID=$LAST_PID
+    curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$ELF_PORT/api/quarantine" > "$WORK/bootgate-q.json"
+    ST=$(curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$ELF_PORT/api/status")
+    if python3 - "$WORK/bootgate-q.json" "$ST" "$GGFIX" <<'PY'
+import json, os, sys
+q = json.load(open(sys.argv[1])); st = json.loads(sys.argv[2]); fix = sys.argv[3]
+assert q["count"] == 1, q
+it = q["items"][0]
+assert it["name"] == "new.elf" and it["reason"] == "gate", it
+assert not os.path.exists(os.path.join(fix, "new.elf")), "gate did not move new.elf"
+assert os.path.exists(os.path.join(fix, "old.elf")), "gate touched the baseline file"
+assert st["gate"]["enabled"] is True
+assert st["alert"]["kind"] == "gate" and st["alert"]["count"] == 1, st["alert"]
+assert st["scanning"] is False, st["scanning"]
+PY
+    then pass "boot gate: new untrusted autoload ELF quarantined at startup before any scan"
+    else bad "boot gate"; fi
+    kill "$BG_PID" 2>/dev/null
+  else
+    bad "boot gate second server did not start"
+  fi
+else
+  bad "boot gate first server did not start"
 fi
 
 echo

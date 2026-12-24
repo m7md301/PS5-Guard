@@ -398,8 +398,43 @@ static void handle_baseline(int fd)
     jb_str(&b, tstr);
     jb_printf(&b, ",\"time_epoch\":%lld,\"sha256\":", (long long)epoch);
     jb_str(&b, sha);
+    jb_puts(&b, ",\"hmac\":");
+    jb_str(&b, guard_baseline_hmac());
+    jb_puts(&b, ",\"hmac_algo\":\"HMAC-SHA256\"");
     jb_putc(&b, '}');
     if (b.oom) {
+        jb_free(&b);
+        http_send_error(fd, 500, "out of memory");
+        return;
+    }
+    http_send_json(fd, 200, b.data, b.len);
+    jb_free(&b);
+}
+
+static void handle_history(int fd, const http_req *req)
+{
+    jbuf b;
+    char lim[16] = "20";
+    int  n;
+
+    (void)http_query_get(req->query, "limit", lim, sizeof(lim));
+    n = atoi(lim);
+    jb_init(&b);
+    if (guard_history_json(&b, n) != 0 || b.oom) {
+        jb_free(&b);
+        http_send_error(fd, 500, "out of memory");
+        return;
+    }
+    http_send_json(fd, 200, b.data, b.len);
+    jb_free(&b);
+}
+
+static void handle_sysaudit(int fd)
+{
+    jbuf b;
+
+    jb_init(&b);
+    if (guard_sysaudit_json(&b) != 0 || b.oom) {
         jb_free(&b);
         http_send_error(fd, 500, "out of memory");
         return;
@@ -696,6 +731,12 @@ static void handle_client(int fd)
             return;
         }
         handle_report(fd);
+    } else if (strcmp(req.path, "/api/history") == 0) {
+        if (!is_get_or_head(&req)) {
+            http_send_error(fd, 405, "use GET");
+            return;
+        }
+        handle_history(fd, &req);
     } else if (strcmp(req.path, "/api/scan") == 0) {
         if (strcmp(req.method, "POST") != 0) {
             http_send_error(fd, 405, "use POST");
@@ -720,6 +761,12 @@ static void handle_client(int fd)
             return;
         }
         handle_autoload(fd);
+    } else if (strcmp(req.path, "/api/sysaudit") == 0) {
+        if (!is_get_or_head(&req)) {
+            http_send_error(fd, 405, "use GET");
+            return;
+        }
+        handle_sysaudit(fd);
     } else if (strcmp(req.path, "/api/rules") == 0) {
         if (!is_get_or_head(&req)) {
             http_send_error(fd, 405, "use GET");

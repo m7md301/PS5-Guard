@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/logo.png" width="120" alt="PS5 Guard logo"></p>
 
-# PS5 Guard — v0.3.2 “Gotham”
+# PS5 Guard — v1.0.0 “Watchtower”
 
 An intruder & tamper detector for modified PS5 consoles (FW 13.60, Y2JB, OnionHEN /
 etaHEN, ShadowMount+). It snapshots the homebrew folders and watch-listed config
@@ -14,15 +14,90 @@ bilingual Arabic/English web UI with a Gotham City theme. Full plan in `PLAN.md`
 - **Port:** 5920 by default (`port=` in `guard.ini`), walking forward 5921..5929 when
   busy. On the test console it is pinned to 8080, a port forwarded by ps5ts.
 - **Data directory:** `%GUARD_DATA%` or `/data/ps5guard` (host build: `./guard-data`).
-- **Writes:** only inside the data directory (`guard.ini`, `baseline.json`,
-  `report.json`, `rules/`, `quarantine/`, `guard.log`). The only files ever moved out
-  of a root are moved into `quarantine/` on request (or by the optional gate).
+- **Writes:** only inside the data directory (`guard.ini`, `hmac.key`, `history.jsonl`,
+  `baseline.json`, `report.json`, `rules/`, `quarantine/`, `guard.log`). The only
+  files ever moved out of a root are moved into `quarantine/` on request (or by the
+  gate).
 - **Install on the console:** send `ps5-guard.elf` to the payload loader on port 9021
   (or WFM → Launch ELF). A companion home-screen app lives in
-  [`m7md301/PS5-Guard-App`](https://github.com/m7md301/PS5-Guard-App) (v0.4 work in
-  `PLAN.md`).
+  [`m7md301/PS5-Guard-App`](https://github.com/m7md301/PS5-Guard-App) and opens this UI
+  with one tap.
 
-## New in v0.3
+## New in v1.0 (v0.4 + v0.5 plan items)
+
+### 1) Deep ELF inspection (A3)
+Every ELF found during a scan (≤ 32 MiB) is parsed read-only and the result is
+attached to its report entry as `elf`:
+- **ELF64 parser:** type, W+X PT_LOAD segment, section table, `.dynsym/.dynstr`
+  import count.
+- **Entropy:** whole-file Shannon entropy, 4 KiB sliding windows (50 % overlap) and
+  per-section entropy. Windows/sections at ≥ 7.2 bits/byte are counted; normal code
+  is lower, packed/encrypted data is ~7.8–8.0.
+- **Aho-Corasick:** one multi-pattern pass over the bytes with a 21-token dictionary
+  (network: `http://`, `socket`, `getaddrinfo`…; exec/persistence: `autoload`,
+  `pldmgr`, `elfldr`, `sceKernelLoadStartModule`, `/data/`, `sh -c`, `rm -rf`…;
+  debug: `ps5debug`, `ptrace`; packer: `upx!`). Matching is case-insensitive and
+  completes in O(file size + matches).
+- **Evidence score:** W+X (+2), high-entropy section (+2), high-entropy windows (+1),
+  each category (+1, packer +2), W+X with zero imports (+1). Score ≥ 4 adds the
+  `elf-risk` flag; the evidence is a hint, not a verdict.
+- Report shape: `"elf":{"score":7,"type":3,"wx":true,"high_sec":false,
+  "high_windows":1,"entropy_avg":7.02,"entropy_max":7.94,"imports":3,
+  "cats":["net","exec"],"strings":["socket","sceKernelLoadStartModule"]}`.
+
+### 2) HMAC-signed baseline
+- On init the guard creates `<data>/hmac.key` (32 random bytes, hex, mode 0600) and
+  computes `baseline_hmac = HMAC-SHA256(key, "ps5guard-baseline-v1\n<sha256>\n<epoch>\n<files>\n")`
+  over the same baseline digest shown in the UI.
+- `GET /api/status` returns `baseline_hmac` and `baseline_hmac_algo`; `POST
+  /api/baseline` also returns `hmac`. The baseline card shows the first 16 hex.
+
+### 3) Scan history
+- After every successful scan a one-line JSON record is appended to
+  `<data>/history.jsonl` (rotated to the newest half above 512 KiB): time/epoch,
+  origin (`manual|boot|watch|gate`), files, bytes, elapsed_ms,
+  added/changed/removed/suspicious/gated.
+- `GET /api/history?limit=20` (max 200, newest first). The UI shows the last 15 scans
+  in the new “Scan history” card and refreshes it when the scan epoch changes.
+
+### 4) System audit (`/api/sysaudit`)
+- Compares `/user/appmeta/<TITLE>/param.json` with `/user/app/<TITLE>/sce_sys/param.json`:
+  titleId vs directory, contentId mismatch, contentVersion mismatch, missing app
+  folder or param, duplicate contentId across titles.
+- Lists `/user/app` folders without an appmeta registration (`unregistered`), and
+  reports mounted USB paths (`/mnt/usb0..7`, `/mnt/ext0..1`) plus configured roots
+  under `/mnt/`.
+- Output: `{ok, titles:[{id,name,content_id,version,app_content_id,app_version,
+  has_meta,has_app,flags}], issues:[{id,kind,detail}], unregistered:[…],
+  summary:{titles,issues,unregistered}, usb:{found,roots}}`. New UI card
+  “System audit”.
+
+### 5) Fast boot gate
+- When `gate=1` and a baseline exists, `guard_init` runs a **synchronous fast pass
+  over the payload roots only** (paths containing `/payloads`) before the HTTP server
+  starts: any new/changed untrusted ELF/script is quarantined immediately and a
+  `gate` alert is raised. The normal auto-scan still runs afterwards.
+- To make this a real pre-execution barrier, start the guard before the other
+  payloads: in `/data/pldmgr/autoload.txt` place `local/ps5guard` before
+  `repo/shadowmountplus…` and add a delay line after it (for example `!15000`).
+  pldmgr `!<ms>` lines are delays; the guard needs only a few seconds for the
+  payload roots. Without that ordering, the gate still catches changes on its next
+  scan, as before.
+
+### 6) Trust-list refresh on the console
+- `scripts/refresh_console_rules.py` runs `fetch_trust_hashes.py`, validates the
+  result (≥ 100 hashes, ≤ 1 MiB), uploads it via WFM to
+  `/data/ps5guard/rules/known_good.txt`, verifies the remote SHA-256, reads
+  `api_key` from `guard.ini`, auto-detects the Guard port, and POSTs
+  `/api/rules/reload`. Tested: 498 hashes uploaded and reloaded.
+- Usage: `GITHUB_TOKEN=$(gh auth token) python3 scripts/refresh_console_rules.py`
+  (`--skip-fetch`, `--no-upload`, `--wfm`, `--guard`).
+
+### 7) Still deferred (documented in PLAN.md)
+- External notifications (Telegram/webhook) need a LAN relay or TLS; not built.
+- `app.db` binary inspection beyond `param.json`.
+
+## v0.3 “Gotham” features (still in v1)
 
 ### 1) API authentication + session
 - On first run a random **`api_key`** (32 hex = 128 bits, `/dev/urandom`) is generated
@@ -184,7 +259,7 @@ bilingual Arabic/English web UI with a Gotham City theme. Full plan in `PLAN.md`
 cd projects/ps5-guard
 make            # ps5-guard.elf (PS5_PAYLOAD_SDK, default /opt/ps5-payload-sdk)
 make host       # build/guard-host (Linux, same sources with -DHOST_BUILD)
-make test       # full HTTP test suite + python3 asserts (PASS — 57 checks)
+make test       # full HTTP test suite + python3 asserts (PASS — 61 checks)
 ```
 
 `make` embeds `web/index.html` (full UI + base64 logo) via
@@ -198,6 +273,8 @@ existing files are never overwritten.
 ```sh
 GITHUB_TOKEN=$(gh auth token) python3 scripts/fetch_trust_hashes.py
 python3 scripts/fetch_trust_hashes.py --skip-catalog      # releases only
+# fetch + upload to the console + /api/rules/reload (WFM on :8888, Guard API auto):
+python3 scripts/refresh_console_rules.py --skip-fetch
 ```
 
 The script fetches the last 8 releases of each tracked project (GitHub API, SHA-256
@@ -205,7 +282,8 @@ compared against the API digest when present), the `itsPLK/ps5-payloads-mirror`
 release assets, our own releases, and clones `BlackBearRevived/ps5-homebrew-catalog`
 for app artifact digests + approved helpers. It writes `rules/known_good.txt`; run
 `make` to embed the new seed. Existing `known_good.txt` files in a data directory are
-not replaced automatically — copy it, or add hashes via `POST /api/trust`.
+not replaced automatically — use `refresh_console_rules.py` (WFM upload + reload)
+or copy it, or add hashes via `POST /api/trust`.
 
 ### Run the host build manually
 
@@ -292,10 +370,12 @@ session cookie — except `/api/auth`, `/api/login`, `/api/logout`. Without them
 | GET | `/api/auth` | `{ok, version, auth_required, authenticated}` — public |
 | POST | `/api/login` | `{"key":"…"}` → 200 + `Set-Cookie: guard_session=…` or 401 `invalid key` — public |
 | POST | `/api/logout` | 200 and clears the cookie — public |
-| GET | `/api/status` | `{ok, version, enabled, enabled_time, scanning, has_baseline, baseline_time, baseline_epoch, baseline_files, baseline_sha256, can_baseline, last_scan:{…}, port, roots, autoscan:{…}, watch:{enabled,interval_s,last_check_epoch,last_result,last_changed,triggers}, gate:{enabled}, alert:{seq,epoch,kind,count}}` |
+| GET | `/api/status` | `{ok, version, enabled, enabled_time, scanning, has_baseline, baseline_time, baseline_epoch, baseline_files, baseline_sha256, baseline_hmac, baseline_hmac_algo, can_baseline, last_scan:{…}, port, roots, autoscan:{…}, watch:{enabled,interval_s,last_check_epoch,last_result,last_changed,triggers}, gate:{enabled}, alert:{seq,epoch,kind,count}}` |
 | GET | `/api/report` | Latest report JSON (`404 no report yet`) |
+| GET | `/api/history?limit=N` | `{ok, count, history:[{time,epoch,origin,files,bytes,elapsed_ms,added,changed,removed,suspicious,gated}]}` newest first |
+| GET | `/api/sysaudit` | `{ok, titles:[…], issues:[…], unregistered:[…], summary:{…}, usb:{found,roots}}` |
 | POST | `/api/scan` | `202 {ok,started}` or `409 scan in progress` |
-| POST | `/api/baseline` | `200 {ok, files, time, time_epoch, sha256}` or `409 scan first` |
+| POST | `/api/baseline` | `200 {ok, files, time, time_epoch, sha256, hmac, hmac_algo}` or `409 scan first` |
 | POST | `/api/enabled` | `{"enabled":true\|false}` → `200 {ok,enabled,enabled_time,enabled_time_text}` |
 | GET | `/api/autoload` | `{ok,time,meta:{autoload_enabled,autoload_delay},entries:[{source,id,path,status,files:[{name,size,sha256,elf,edges,flags}]}],summary:{entries,present,missing,files,unknown_elfs}}` |
 | GET | `/api/rules` | `{ok, known_good, known_bad, known_bad_names, local_good, local_bad, updated, updated_epoch, paths:{known_good,known_bad,local_good,local_bad,known_bad_names}, files:{…}}` |
@@ -307,7 +387,7 @@ session cookie — except `/api/auth`, `/api/login`, `/api/logout`. Without them
 | POST | `/api/quarantine/delete` | `{"id":"…"}` → 200 |
 | GET | `/api/ports` | `{ok,time,own_port,expected_ports,open:[{port,expected}],unexpected:[…],scanned}` |
 | POST | `/api/watch` | `{"enabled":true\|false}` → `{ok,enabled}` (persists `watch=`) |
-| POST | `/api/gate` | `{"enabled":true\|false}` → `{ok,enabled}` (persists `gate=`) |
+| POST | `/api/gate` | `{"enabled":true\|false}` → `{ok,enabled}` (persists `gate=`, enables the fast boot gate) |
 | any | unknown `/api/*` | `404 {ok:false,error}` |
 | — | GET on POST routes | `405 {ok:false,error}` |
 
@@ -328,10 +408,11 @@ session cookie — except `/api/auth`, `/api/login`, `/api/logout`. Without them
   (`.sh/.py/.js`), `autoload-path` (path contains `/payloads/`, `autoload`,
   `OnionHEN`, `etaHEN`, `pldmgr`, or ends with `.auto_start`), `config` (from
   `config_paths`), `known-bad` (hash in bad lists or a `known_bad_names` glob match),
-  `known-good` (hash in good lists).
+  `known-good` (hash in good lists), `elf-risk` (deep ELF evidence score ≥ 4).
 - `suspicious` = added + changed files carrying any of elf/script/autoload-path/config/
-  known-bad. Sorted by severity: known-bad → config → autoload-path → elf → script →
-  path.
+  known-bad/elf-risk. Sorted by severity: known-bad → elf-risk → config →
+  autoload-path → elf → script → path.
+- Deep ELF evidence is attached to report entries (`elf` object; see “New in v1.0”).
 - Report list limits: 2000 items each (suspicious 1000) with
   `lists_truncated:true`; counts stay complete.
 - **Baseline:** `POST /api/baseline` snapshots the file list of the latest completed
@@ -348,14 +429,15 @@ session cookie — except `/api/auth`, `/api/login`, `/api/logout`. Without them
   power switch, Scan / Set baseline, progress card, baseline card (fingerprint,
   anchor state/buttons), last scan, counts, hint/note, suspicious files (with Trust /
   Quarantine actions), quarantine, autoload audit, change lists + Config files,
-  trust lists (known-good/bad/local + bad-name count note), advanced protection
-  (auto watch, autoload gate, browser notifications, port check, log out), footer.
+  trust lists (known-good/bad/local + bad-name count note), scan history, system
+  audit, advanced protection (auto watch, autoload gate, browser notifications, port
+  check, log out), footer.
 - Polling: 2 s while scanning, 10 s idle, 3 s when disconnected.
 - Login overlay appears on 401 or when no session exists. `?key=` performs one-click
   login; the session survives reloads via the HttpOnly cookie.
 - No external resources: PNG logo inline, SVG scene inline, icons via inline SVG/CSS.
 
-Screenshots in `docs/screenshots/` (v0.3.1 UI; the version badge now reads v0.3.2):
+Screenshots in `docs/screenshots/` (v0.3.1 UI; capture fresh ones for v1.0.0):
 - `ar-desktop-full.png`, `en-desktop-full.png` — full page.
 - `ar-desktop-1280x900.png`, `en-desktop-1280x900.png` — above-the-fold with the
   Gotham hero.
@@ -400,31 +482,48 @@ data and fixtures and verifies **57 checks** through curl + python3:
 18. Watch mode (interval 1 s): change triggers automatic scan and live alert; disable.
 19. Known-bad names: seeded `known_bad_names.txt`, a file named
     `GoldHEN_v2.0.1b.bin` is flagged `known-bad`, a normal file is untouched.
+20. Deep ELF: a synthetic risky ELF (W+X segment, random `.data`, imports
+    `socket`/`sceKernelLoadStartModule`, strings) gets `elf-risk`, score ≥ 6, imports
+    3, `net`+`exec` cats; a benign ELF stays below the threshold.
+21. HMAC: `baseline.hmac` equals Python `hmac.new(hmac.key, "ps5guard-baseline-v1…")`,
+    key file is 0600; status exposes the same HMAC.
+22. History: the first scan appends one record with origin/files/counts; the API
+    returns it newest-first.
+23. System audit: version/content mismatch, duplicate contentId, missing app folder,
+    unregistered app, and titleName parsing.
+24. Fast boot gate: with `gate=1` + baseline, a new ELF in `/payloads` is quarantined
+    at startup before any scan (alert `gate`, old baseline file untouched).
 
-## Security model & limitations (v0.3.2)
+Total: **61 checks**.
+
+## Security model & limitations (v1.0.0)
 
 - **Protects against:** LAN/Tailscale callers tampering with the API (now require a
   128-bit key or session cookie); tampering with homebrew/payload files or watched
   configs between scans; new unverified payloads in autoload paths (quarantine/gate);
   `baseline.json` swapped outside the guard (external SHA-256 anchor on another
-  device); huge files without a fingerprint (edge hash); unexpected listening ports
-  (probe).
+  device, plus HMAC-SHA256 with a local 0600 key); huge files without a fingerprint
+  (edge hash); unexpected listening ports (probe); packed/obfuscated ELF payloads
+  (entropy + imports + string dictionary score).
 - **Does not protect against (honestly):** a local payload running as root on the
   console can read `guard.ini` (including `api_key`), stop the process, or modify
   its data and `baseline.json`. The anchor detects tampering but cannot prevent it.
-  There are no kernel hooks here. The gate is not a true pre-execution barrier unless
-  the guard runs first in `autoload.txt`. Browser notifications only fire while the
-  UI page is open.
+  There are no kernel hooks here. The gate is a true pre-execution barrier only when
+  the guard runs first in `autoload.txt` before the other payloads and with a delay
+  line after it; otherwise it quarantines on the next scan. Browser notifications only
+  fire while the UI page is open. The ELF score can be fooled by benign high-entropy
+  assets or custom packing; it is evidence, not a malware verdict.
 - **The UI HTML is public** (labels only); all state/API data is protected.
 - **No TLS:** the key/cookie travel in clear text on the LAN/Tailscale — never expose
   the port to the internet. Tailscale encrypts its tunnel.
 - **mtime has 1-second resolution**; same-second rewrites are caught by the sha256
   comparison when scanned again.
-- **No external calls / no self-update over the network**; trust seeds are refreshed
-  manually by the script and embedded at build time.
+- **No external calls / no self-update over the network from the payload**; trust
+  seeds are refreshed by the host script (`refresh_console_rules.py`, WFM + API reload)
+  and embedded at build time.
 - **Known-bad hashes are empty on purpose** until a verifiable public malicious
   payload hash exists; use `known_bad_names.txt`, `local_bad.txt`, and
   `POST /api/trust` for your own confirmed findings.
 - **Gate limits:** only with a baseline; only ELF/script files; only autoload paths;
   known-good files are skipped.
-- **Last updated:** 2026-12-24.
+- **Last updated:** 2026-12-25.

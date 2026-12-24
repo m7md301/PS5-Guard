@@ -11,7 +11,7 @@
 
 #include "json.h"
 
-#define GUARD_VERSION "0.3.2"
+#define GUARD_VERSION "1.0.0"
 #define GUARD_MAX_PATH 1024
 
 typedef struct {
@@ -39,6 +39,7 @@ int         guard_autoscan_delay_ms(void);
 const char *guard_api_key(void);
 const char *guard_session_token(void);
 int         guard_auth_required(void);
+const char *guard_baseline_hmac(void);
 
 /* Port the HTTP server actually bound (after walking forward if busy). */
 void guard_set_bound_port(int port);
@@ -50,6 +51,10 @@ int guard_status_json(jbuf *b);
  * hashes and trust-list flags. Paths are prefixed by GUARD_SYSROOT (env). */
 int guard_autoload_json(jbuf *b);
 
+/* GET /api/sysaudit: appmeta/app param.json comparison, unregistered
+ * app folders, duplicate content ids and mounted USB paths. */
+int guard_sysaudit_json(jbuf *b);
+
 /* GET /api/rules and POST /api/rules/reload payload: re-reads the rules
  * files (official + local) from disk and reports counts + mtimes. */
 int guard_rules_json(jbuf *b);
@@ -59,6 +64,9 @@ int guard_rules_json(jbuf *b);
  * existed. Returns 0 on success, -1 with err filled. */
 int guard_trust_add(const char *sha, const char *verdict, const char *name,
                     int *added, char *err, size_t errsz);
+
+/* GET /api/history payload: last `limit` scan summaries, newest first. */
+int guard_history_json(jbuf *b, int limit);
 
 /* Latest report (malloc'd, NUL-terminated). NULL when there is none.
  * Caller frees. */

@@ -1,4 +1,4 @@
-# Makefile - PS5 Guard v0.3.2 (PS5 payload + host build)
+# Makefile - PS5 Guard v1.0.0 (PS5 payload + host build)
 #
 # Console payload (needs ps5-payload-sdk + host LLVM 18):
 #   export PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
@@ -21,8 +21,9 @@ endif
 include $(PS5_PAYLOAD_SDK)/toolchain/prospero.mk
 
 ELF     := ps5-guard.elf
-SRC     := src/main.c src/guard.c src/http.c src/json.c src/sha256.c
-HDR     := src/guard.h src/http.h src/json.h src/sha256.h
+SRC     := src/main.c src/guard.c src/http.c src/json.c src/sha256.c \
+           src/elfscan.c
+HDR     := src/guard.h src/http.h src/json.h src/sha256.h src/elfscan.h
 ASSET   := build/assets.c
 RULES_GOOD := rules/known_good.txt
 RULES_BAD  := rules/known_bad.txt

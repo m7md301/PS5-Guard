@@ -133,3 +133,34 @@ void sha256_hex(const uint8_t hash[32], char out[65])
     }
     out[64] = '\0';
 }
+
+void sha256_hmac(const uint8_t *key, size_t keylen, const uint8_t *msg,
+                 size_t msglen, uint8_t out[32])
+{
+    uint8_t    k[64], ipad[64], opad[64], inner[32];
+    sha256_ctx ctx;
+    size_t     i;
+
+    memset(k, 0, sizeof(k));
+    if (keylen > 64) {
+        sha256_init(&ctx);
+        sha256_update(&ctx, key, keylen);
+        sha256_final(&ctx, k);
+    } else if (keylen) {
+        memcpy(k, key, keylen);
+    }
+    for (i = 0; i < 64; i++) {
+        ipad[i] = (uint8_t)(k[i] ^ 0x36);
+        opad[i] = (uint8_t)(k[i] ^ 0x5c);
+    }
+    sha256_init(&ctx);
+    sha256_update(&ctx, ipad, 64);
+    if (msglen)
+        sha256_update(&ctx, msg, msglen);
+    sha256_final(&ctx, inner);
+
+    sha256_init(&ctx);
+    sha256_update(&ctx, opad, 64);
+    sha256_update(&ctx, inner, 32);
+    sha256_final(&ctx, out);
+}
