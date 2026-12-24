@@ -1,0 +1,767 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#060a0f">
+<title>PS5 Guard — حارس PS5</title>
+<style>
+:root{
+  --bg:#060a0f; --panel:#0f1925; --panel2:#0c141e; --line:#1e3042;
+  --txt:#e8f1f8; --muted:#8ba1b6; --dim:#657b90;
+  --green:#2fe3a4; --red:#ff6262; --amber:#f6b84a; --blue:#6fb2ff;
+  --radius:16px;
+}
+*{box-sizing:border-box}
+[hidden],.hidden{display:none!important}
+html,body{margin:0;padding:0}
+body{
+  min-height:100vh; padding-bottom:40px; color:var(--txt);
+  background:radial-gradient(1100px 520px at 50% -140px,#12283a 0%,rgba(6,10,15,0) 62%),var(--bg);
+  font:15px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,"Noto Kufi Arabic","Noto Naskh Arabic",Tahoma,"DejaVu Sans",sans-serif;
+  -webkit-text-size-adjust:100%;
+}
+button{font-family:inherit}
+.top{
+  position:sticky; top:0; z-index:20; display:flex; align-items:center; justify-content:space-between;
+  gap:10px; padding:11px 16px; background:rgba(6,10,15,.88);
+  backdrop-filter:blur(10px); -webkit-backdrop-filter:blur(10px); border-bottom:1px solid var(--line);
+}
+.brand{display:flex; align-items:center; gap:11px; min-width:0}
+.logo{
+  width:40px; height:40px; flex:0 0 auto; border-radius:12px; display:grid; place-items:center;
+  background:linear-gradient(135deg,#0d3d33,#0a2233); border:1px solid rgba(47,227,164,.35);
+  color:var(--green); box-shadow:0 0 22px rgba(47,227,164,.14);
+}
+.logo svg{width:23px;height:23px;display:block}
+.brand h1{margin:0; font-size:18px; line-height:1.2; letter-spacing:.2px; direction:ltr}
+.brand .sub{font-size:11px; color:var(--muted); margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:62vw}
+.ver{font-size:10px; color:var(--green); border:1px solid rgba(47,227,164,.3); background:rgba(47,227,164,.08); padding:1px 6px; border-radius:999px; direction:ltr; display:inline-block; margin-inline-start:4px; font-weight:700}
+.conn{
+  flex:0 0 auto; font-size:11px; font-weight:700; padding:4px 10px; border-radius:999px; white-space:nowrap;
+  border:1px solid rgba(47,227,164,.3); color:#9af2d4; background:rgba(47,227,164,.08);
+}
+.conn::before{content:""; display:inline-block; width:6px; height:6px; border-radius:50%; background:var(--green); margin-inline-end:5px; vertical-align:1px}
+.conn.bad{border-color:rgba(255,98,98,.45); color:#ffb4b4; background:rgba(255,98,98,.12)}
+.conn.bad::before{background:var(--red)}
+
+main{max-width:960px; margin:0 auto; padding:14px 14px 0; display:flex; flex-direction:column; gap:13px}
+
+/* ---- power switch ---- */
+.power{
+  width:100%; display:flex; align-items:center; gap:16px; padding:17px 19px; text-align:right; cursor:pointer;
+  border-radius:22px; border:2px solid var(--line); background:var(--panel); color:var(--txt);
+  transition:background .2s,border-color .2s,box-shadow .2s,transform .06s;
+}
+.power:active{transform:scale(.995)}
+.power:focus-visible{outline:3px solid rgba(111,178,255,.7); outline-offset:2px}
+.power.on{
+  border-color:var(--green);
+  background:linear-gradient(135deg,#05281e 0%,#0a4a37 60%,#0d5c45 100%);
+  box-shadow:0 12px 34px rgba(47,227,164,.16);
+}
+.power.off{
+  border-color:var(--red);
+  background:linear-gradient(135deg,#2c0a0f 0%,#4b1018 60%,#5c131c 100%);
+  box-shadow:0 12px 34px rgba(255,98,98,.14);
+}
+.knob{
+  position:relative; flex:0 0 auto; width:66px; height:36px; border-radius:999px;
+  background:rgba(255,255,255,.16); transition:background .2s;
+}
+.knob::after{
+  content:""; position:absolute; top:4px; right:4px; width:28px; height:28px; border-radius:50%;
+  background:#fff; box-shadow:0 2px 8px rgba(0,0,0,.35); transition:transform .2s;
+}
+.power.on .knob{background:rgba(47,227,164,.32)}
+.power.off .knob{background:rgba(255,98,98,.35)}
+.power.on .knob::after{transform:translateX(-30px)}
+.ptxt{min-width:0}
+.ptxt b{display:block; font-size:21px; line-height:1.3; letter-spacing:.1px}
+.ptxt small{display:block; font-size:11.5px; margin-top:2px; color:rgba(255,255,255,.68); direction:ltr; text-align:right}
+.powerMeta{display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap; padding:0 4px; font-size:11.5px; color:var(--muted)}
+.powerMeta b{color:#cfe0ef; font-weight:600; direction:ltr; unicode-bidi:isolate}
+
+.banner.off{
+  padding:14px 16px; border-radius:14px; text-align:center; font-weight:800; font-size:15px;
+  color:#ffd7d7; border:1px solid rgba(255,98,98,.6);
+  background:linear-gradient(90deg,rgba(255,70,70,.2),rgba(255,70,70,.08));
+  box-shadow:0 10px 30px rgba(255,70,70,.08);
+}
+
+/* ---- buttons ---- */
+.actions{display:flex; gap:10px; flex-wrap:wrap}
+.btn{
+  flex:1 1 210px; min-height:60px; padding:9px 14px; border-radius:16px; cursor:pointer;
+  display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px;
+  font-size:16.5px; font-weight:700; color:var(--txt); border:1px solid var(--line); background:var(--panel);
+  transition:transform .06s,filter .15s,opacity .15s;
+}
+.btn small{font-size:10.5px; font-weight:500; letter-spacing:.4px; opacity:.65; text-transform:uppercase}
+.btn:active{transform:scale(.992)}
+.btn:focus-visible{outline:3px solid rgba(111,178,255,.7); outline-offset:2px}
+.btn.primary{
+  background:linear-gradient(135deg,#0d4f78,#1679b0); border-color:#2a95d6; color:#fff;
+  box-shadow:0 10px 26px rgba(22,121,176,.22);
+}
+.btn.ghost{background:linear-gradient(180deg,#101c29,#0c141e)}
+.btn:disabled{opacity:.42; cursor:not-allowed; filter:saturate(.5); box-shadow:none}
+
+/* ---- cards ---- */
+.card{
+  background:linear-gradient(180deg,var(--panel),var(--panel2)); border:1px solid var(--line);
+  border-radius:var(--radius); padding:14px 16px;
+}
+.card h2{margin:0 0 8px; font-size:15px; display:flex; align-items:center; gap:8px; flex-wrap:wrap}
+.card h2 small{font-size:10.5px; font-weight:500; color:var(--dim); letter-spacing:.4px; text-transform:uppercase}
+.grid{display:grid; grid-template-columns:repeat(auto-fit,minmax(230px,1fr)); gap:11px}
+.k{font-size:11.5px; color:var(--muted); margin-bottom:3px}
+.v{font-size:17px; font-weight:700; line-height:1.35}
+.v.err{color:var(--red)}
+.s{font-size:11.5px; color:var(--muted); margin-top:4px; line-height:1.7; unicode-bidi:plaintext; min-height:1px}
+
+.counts{display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:9px}
+.count{
+  text-align:center; padding:13px 6px 11px; border-radius:14px; border:1px solid var(--line);
+  background:linear-gradient(180deg,var(--panel),var(--panel2));
+}
+.count .num{font-size:29px; font-weight:800; line-height:1.1; font-variant-numeric:tabular-nums; letter-spacing:.2px}
+.count .lbl{font-size:12.5px; color:var(--muted); margin-top:4px; font-weight:600}
+.count .lbl small{display:block; font-size:9.5px; font-weight:500; opacity:.65; letter-spacing:.4px; text-transform:uppercase; margin-top:1px}
+.count.added .num{color:var(--blue)}
+.count.changed .num{color:var(--amber)}
+.count.removed .num{color:#9fb2c4}
+.count.susp .num{color:var(--red)}
+.count.susp.zero .num{color:var(--dim)}
+.count.susp.hot{
+  border-color:rgba(255,98,98,.7);
+  background:linear-gradient(180deg,rgba(130,22,32,.6),rgba(54,10,16,.55));
+  box-shadow:0 0 26px rgba(255,80,80,.16);
+}
+
+/* ---- progress ---- */
+.progress h2{margin-bottom:2px}
+.progress .pbar{height:4px; border-radius:999px; background:#0a1521; overflow:hidden; margin-top:9px; direction:ltr}
+.progress .pbar i{display:block; height:100%; width:38%; border-radius:999px; background:linear-gradient(90deg,transparent,var(--green),transparent); animation:slide 1.25s linear infinite}
+@keyframes slide{from{transform:translateX(140%)}to{transform:translateX(-320%)}}
+.spin{width:15px; height:15px; flex:0 0 auto; border-radius:50%; border:2px solid rgba(47,227,164,.25); border-top-color:var(--green); animation:spin .8s linear infinite; display:inline-block}
+@keyframes spin{to{transform:rotate(360deg)}}
+.pmeta{display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-top:10px}
+.prow{background:#0a141f; border:1px solid var(--line); border-radius:10px; padding:7px 10px}
+.prow span{display:block; font-size:10.5px; color:var(--muted)}
+.prow b{display:block; margin-top:2px; font-size:14.5px; direction:ltr; unicode-bidi:isolate; font-variant-numeric:tabular-nums}
+.ppath{margin-top:8px; min-height:15px; font:11px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; color:var(--dim); direction:ltr; text-align:left; word-break:break-all; unicode-bidi:isolate}
+
+/* ---- hint / note ---- */
+.hint, .note{padding:12px 14px; border-radius:14px; font-size:13px; line-height:1.75}
+.hint b, .note b{display:block; margin-bottom:1px; font-size:13px}
+.hint{background:rgba(111,178,255,.075); border:1px solid rgba(111,178,255,.32); color:#cfe4ff}
+.hint b{color:#a9d2ff}
+.note{background:rgba(246,184,74,.07); border:1px solid rgba(246,184,74,.32); color:#ffe3b0}
+.note b{color:#ffd58c}
+
+/* ---- lists ---- */
+.item{border:1px solid var(--line); border-radius:12px; padding:9px 11px; background:#0a131e; border-inline-start:3px solid var(--line)}
+.item + .item{margin-top:8px}
+.list .item:first-child{margin-top:8px}
+.item.susp{border-color:rgba(255,98,98,.42); border-inline-start-color:var(--red); background:linear-gradient(90deg,rgba(110,18,26,.36),rgba(36,11,15,.25))}
+.item.susp.severe{box-shadow:inset 0 0 0 1px rgba(255,98,98,.22); background:linear-gradient(90deg,rgba(135,20,30,.5),rgba(48,12,17,.32))}
+.item.severe{border-inline-start-color:var(--red)}
+.itop{display:flex; align-items:center; gap:5px; flex-wrap:wrap; margin-bottom:5px}
+.size{margin-inline-start:auto; font-size:11px; color:var(--muted); font-variant-numeric:tabular-nums; direction:ltr; white-space:nowrap}
+.path{font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; color:#d6e5f2; direction:ltr; text-align:left; unicode-bidi:isolate; word-break:break-all; overflow-wrap:anywhere}
+.meta{margin-top:3px; font-size:10.5px; color:var(--dim); direction:ltr; text-align:left; unicode-bidi:plaintext; word-break:break-word}
+.badge{display:inline-flex; align-items:center; padding:2px 8px; border-radius:999px; font-size:10.5px; font-weight:700; line-height:1.55; white-space:nowrap; border:1px solid transparent}
+.badge.added{background:rgba(111,178,255,.15); color:#b6d8ff; border-color:rgba(111,178,255,.36)}
+.badge.changed{background:rgba(246,184,74,.14); color:#ffd58c; border-color:rgba(246,184,74,.36)}
+.badge.removed{background:rgba(140,155,172,.12); color:#b3c3d3; border-color:rgba(140,155,172,.3)}
+.flag{font-size:10px; font-weight:700; padding:2px 7px; border-radius:6px; border:1px solid; white-space:nowrap; line-height:1.5}
+.flag.red{background:rgba(255,98,98,.15); color:#ffb9b9; border-color:rgba(255,98,98,.48)}
+.flag.amber{background:rgba(246,184,74,.12); color:#ffd58c; border-color:rgba(246,184,74,.36)}
+.flag.green{background:rgba(47,227,164,.1); color:#9af2d4; border-color:rgba(47,227,164,.32)}
+.flag.blue{background:rgba(111,178,255,.12); color:#b6d8ff; border-color:rgba(111,178,255,.34)}
+.pill{font-size:10.5px; font-weight:700; padding:1px 8px; border-radius:999px; background:#142233; color:var(--muted); border:1px solid var(--line); font-variant-numeric:tabular-nums}
+.pill.danger{background:rgba(255,98,98,.15); color:#ffb9b9; border-color:rgba(255,98,98,.42)}
+.empty{font-size:12.5px; color:var(--muted); padding:11px 10px; text-align:center; border:1px dashed var(--line); border-radius:11px; margin-top:8px; line-height:1.7}
+.empty.good{color:#9af2d4; border-color:rgba(47,227,164,.3); background:rgba(47,227,164,.04)}
+.more{font-size:11.5px; color:var(--muted); text-align:center; padding:8px 6px 2px}
+.empty + .more{margin-top:0}
+
+.details{border:1px solid var(--line); border-radius:var(--radius); background:linear-gradient(180deg,var(--panel),var(--panel2)); overflow:hidden}
+.details + .details{margin-top:9px}
+.details summary{
+  list-style:none; cursor:pointer; padding:13px 16px; font-size:14.5px; font-weight:700;
+  display:flex; align-items:center; gap:8px; user-select:none; -webkit-user-select:none;
+}
+.details summary::-webkit-details-marker{display:none}
+.details summary small{font-size:10.5px; font-weight:500; color:var(--dim); letter-spacing:.4px; text-transform:uppercase}
+.details summary::after{content:"▾"; margin-inline-start:auto; color:var(--muted); font-size:13px; transition:transform .15s}
+.details[open] summary::after{transform:rotate(180deg)}
+.details summary:focus-visible{outline:3px solid rgba(111,178,255,.7); outline-offset:-3px}
+.details .body{padding:0 13px 13px}
+.details .body .empty{margin-top:0}
+
+.toast{
+  position:fixed; z-index:60; left:50%; bottom:18px; max-width:92vw; padding:11px 18px; border-radius:999px;
+  background:#12202f; border:1px solid var(--line); color:var(--txt); font-size:13px; font-weight:600; text-align:center;
+  box-shadow:0 12px 34px rgba(0,0,0,.5); opacity:0; pointer-events:none;
+  transform:translateX(-50%) translateY(16px); transition:opacity .18s,transform .18s;
+}
+.toast.on{opacity:1; transform:translateX(-50%) translateY(0)}
+.toast.err{background:#3a0d13; border-color:rgba(255,98,98,.6); color:#ffd5d5}
+
+footer{padding:18px 6px 6px; text-align:center; font-size:11px; color:var(--dim); line-height:1.9}
+footer .roots{unicode-bidi:plaintext; word-break:break-word}
+footer .roots span[dir="ltr"]{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:10.5px; color:#8298ad}
+
+@media (max-width:560px){
+  .counts{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .ptxt b{font-size:18px}
+  .knob{width:58px; height:32px}
+  .knob::after{width:24px; height:24px}
+  .power.on .knob::after{transform:translateX(-26px)}
+  .brand .sub{display:none}
+  .pmeta{grid-template-columns:1fr 1fr 1fr; gap:6px}
+  .prow{padding:6px 7px}
+  .prow b{font-size:12.5px}
+  .card{padding:12px 12px}
+}
+@media (prefers-reduced-motion:reduce){
+  .progress .pbar i, .spin{animation:none}
+  .power,.knob::after,.toast,.btn{transition:none}
+}
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <div class="logo" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-3.6 8-10V5.4L12 2 4 5.4V12c0 6.4 8 10 8 10z"/><path d="M9 12.2l2.1 2.1L15.2 10"/></svg>
+    </div>
+    <div>
+      <h1>PS5 Guard</h1>
+      <div class="sub">حارس الكونسول — كشف الدخلاء والتلاعب<span class="ver" id="ver">v0.1.0</span></div>
+    </div>
+  </div>
+  <div class="conn" id="conn">جارٍ الاتصال</div>
+</header>
+
+<main>
+  <div id="offBanner" class="banner off hidden">الحماية متوقفة — الكونسول غير مراقب الآن</div>
+
+  <section aria-label="مفتاح الحماية">
+    <button id="power" class="power" type="button" role="switch" aria-checked="false">
+      <span class="knob" aria-hidden="true"></span>
+      <span class="ptxt">
+        <b id="powerMain">جارٍ التحميل…</b>
+        <small id="powerSub">Loading protection status…</small>
+      </span>
+    </button>
+    <div class="powerMeta">
+      <span>آخر تغيير: <b id="powerChanged">—</b></span>
+      <span id="autoscanHint"></span>
+    </div>
+  </section>
+
+  <section class="actions" aria-label="الإجراءات">
+    <button id="scanBtn" class="btn primary" type="button"><span id="scanLabel">افحص الآن</span><small>Scan now</small></button>
+    <button id="baseBtn" class="btn ghost" type="button" disabled><span>تعيين كلقطة أساس</span><small>Set baseline</small></button>
+  </section>
+
+  <section id="progressCard" class="card progress hidden" aria-live="polite">
+    <h2><span class="spin" aria-hidden="true"></span> جاري الفحص… <small>Scanning</small></h2>
+    <div class="pbar" aria-hidden="true"><i></i></div>
+    <div class="pmeta">
+      <div class="prow"><span>الملفات</span><b id="progressFiles">0</b></div>
+      <div class="prow"><span>تم هشها</span><b id="progressBytes">0 B</b></div>
+      <div class="prow"><span>الزمن</span><b id="progressElapsed">0.00 ث</b></div>
+    </div>
+    <div class="ppath" id="progressPath" dir="ltr"></div>
+  </section>
+
+  <section class="grid" aria-label="معلومات اللقطة والفحص">
+    <div class="card">
+      <div class="k">لقطة الأساس <small>Baseline</small></div>
+      <div class="v" id="baseInfo">—</div>
+      <div class="s" id="baseSub"></div>
+    </div>
+    <div class="card">
+      <div class="k">آخر فحص <small>Last scan</small></div>
+      <div class="v" id="scanInfo">—</div>
+      <div class="s" id="scanSub"></div>
+    </div>
+  </section>
+
+  <section class="counts" aria-label="ملخص التقرير">
+    <div class="count added"><div class="num" id="cAdded">0</div><div class="lbl">جديد <small>Added</small></div></div>
+    <div class="count changed"><div class="num" id="cChanged">0</div><div class="lbl">معدّل <small>Changed</small></div></div>
+    <div class="count removed"><div class="num" id="cRemoved">0</div><div class="lbl">محذوف <small>Removed</small></div></div>
+    <div class="count susp zero" id="cardSusp"><div class="num" id="cSusp">0</div><div class="lbl">مشبوه <small>Suspicious</small></div></div>
+  </section>
+
+  <section id="hint" class="hint hidden"><b>تلميح</b><span id="hintText"></span></section>
+  <section id="note" class="note hidden"><span id="noteText"></span></section>
+
+  <section class="card" aria-label="الملفات المشبوهة">
+    <h2>ملفات مشبوهة <small>Suspicious</small> <span class="pill danger" id="suspCount">0</span></h2>
+    <div id="suspList" class="list"></div>
+  </section>
+
+  <section aria-label="قوائم التغييرات">
+    <details class="details" id="detAdded">
+      <summary>جديد <small>Added</small> <span class="pill" id="nAdded">0</span></summary>
+      <div class="body"><div class="list" id="listAdded"></div></div>
+    </details>
+    <details class="details" id="detChanged">
+      <summary>معدّل <small>Changed</small> <span class="pill" id="nChanged">0</span></summary>
+      <div class="body"><div class="list" id="listChanged"></div></div>
+    </details>
+    <details class="details" id="detRemoved">
+      <summary>محذوف <small>Removed</small> <span class="pill" id="nRemoved">0</span></summary>
+      <div class="body"><div class="list" id="listRemoved"></div></div>
+    </details>
+  </section>
+
+  <footer>
+    <div>PS5 Guard <span id="footVer">v0.1.0</span> — قراءة فقط، لا يكتب خارج مجلد البيانات.</div>
+    <div class="roots"><span>المسارات المفحوصة: </span><span id="rootsInfo" dir="ltr">—</span></div>
+  </footer>
+</main>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<script>
+(function () {
+  "use strict";
+
+  var $ = function (id) { return document.getElementById(id); };
+  var S = { status: null, report: null, timer: null, busy: false };
+
+  var CHANGE = { added: "جديد", changed: "معدّل", removed: "محذوف" };
+  var FLAG_TXT = {
+    "elf": "ملف ELF",
+    "script": "سكربت",
+    "autoload-path": "مسار أوتولود",
+    "known-bad": "معروف كخبيث",
+    "known-good": "معروف كسليم"
+  };
+  var FLAG_CLS = {
+    "elf": "amber", "script": "amber", "autoload-path": "red",
+    "known-bad": "red", "known-good": "green"
+  };
+  var SUSP_FLAGS = { "elf": 1, "script": 1, "autoload-path": 1, "known-bad": 1 };
+  var ERR_AR = {
+    "scan in progress": "الفحص قيد التشغيل بالفعل",
+    "scan first": "يجب إجراء فحص أولًا",
+    "no roots configured": "لا توجد مسارات مفحوصة في الإعدادات",
+    "no report yet": "لا يوجد تقرير بعد",
+    "no baseline available": "لا توجد لقطة أساس بعد"
+  };
+
+  /* ---------- formatting ---------- */
+
+  function pad2(n) { return (n < 10 ? "0" : "") + n; }
+
+  /* Local time, HH:MM YYYY-MM-DD (as required by the UI spec). */
+  function fmtDate(epoch) {
+    if (!epoch) return "—";
+    var d = new Date(Number(epoch) * 1000);
+    if (isNaN(d.getTime())) return "—";
+    return pad2(d.getHours()) + ":" + pad2(d.getMinutes()) + " " +
+           d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate());
+  }
+
+  function fmtNum(n) {
+    var v = Number(n || 0);
+    try { return v.toLocaleString("en-US"); } catch (e) { return String(v); }
+  }
+
+  function fmtBytes(n) {
+    n = Number(n || 0);
+    if (n < 1024) return n + " B";
+    var u = ["KB", "MB", "GB", "TB"], i = -1;
+    do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1);
+    return (n >= 100 ? n.toFixed(0) : n >= 10 ? n.toFixed(1) : n.toFixed(2)) + " " + u[i];
+  }
+
+  function fmtSec(ms) {
+    var s = Number(ms || 0) / 1000;
+    return (s >= 10 ? s.toFixed(1) : s.toFixed(2)) + " ث";
+  }
+
+  function fmtRate(files, ms) {
+    if (!ms || ms <= 0) return "";
+    var r = Number(files || 0) / (ms / 1000);
+    if (r >= 100) r = Math.round(r);
+    else if (r >= 10) r = Math.round(r * 10) / 10;
+    else r = Math.round(r * 100) / 100;
+    return r + " ملف/ث";
+  }
+
+  /* ---------- tiny DOM helpers ---------- */
+
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined && text !== null) n.textContent = text;
+    return n;
+  }
+
+  /* ---------- network ---------- */
+
+  function api(path, opts) {
+    return fetch(path, Object.assign({ cache: "no-store" }, opts || {})).then(function (r) {
+      return r.text().then(function (txt) {
+        var j;
+        try { j = txt ? JSON.parse(txt) : {}; }
+        catch (e) { j = { ok: false, error: "استجابة غير صالحة (HTTP " + r.status + ")" }; }
+        if (!r.ok || j.ok === false) {
+          var err = new Error(j.error || ("HTTP " + r.status));
+          err.status = r.status;
+          throw err;
+        }
+        return j;
+      });
+    });
+  }
+
+  var toastTimer = null;
+  function toast(msg, isErr) {
+    var t = $("toast");
+    t.textContent = msg;
+    t.classList.toggle("err", !!isErr);
+    t.classList.add("on");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.classList.remove("on"); }, 3800);
+  }
+
+  function errText(e) {
+    var m = e && e.message ? e.message : String(e);
+    return ERR_AR[m] || m;
+  }
+
+  function fail(e, prefix) {
+    toast((prefix || "فشل") + ": " + errText(e), true);
+  }
+
+  function setConn(ok) {
+    var c = $("conn");
+    c.textContent = ok ? "متصل" : "غير متصل";
+    c.classList.toggle("bad", !ok);
+  }
+
+  /* ---------- rendering: status ---------- */
+
+  function renderStatus() {
+    var st = S.status;
+    if (!st) return;
+
+    $("ver").textContent = "v" + (st.version || "0.1.0");
+    $("footVer").textContent = "v" + (st.version || "0.1.0");
+
+    var on = !!st.enabled;
+    var p = $("power");
+    p.classList.toggle("on", on);
+    p.classList.toggle("off", !on);
+    p.setAttribute("aria-checked", on ? "true" : "false");
+    $("powerMain").textContent = on ? "ON — الحماية شغّالة" : "OFF — الحماية متوقفة";
+    $("powerSub").textContent = on
+      ? "Protection is ON — console is monitored"
+      : "Protection is OFF — console is not monitored";
+    $("offBanner").classList.toggle("hidden", on);
+    $("powerChanged").textContent = st.enabled_time ? fmtDate(st.enabled_time) : "—";
+
+    var scanning = !!st.scanning;
+    $("scanBtn").disabled = scanning;
+    $("scanLabel").textContent = scanning ? "جاري الفحص…" : "افحص الآن";
+    $("baseBtn").disabled = !st.can_baseline;
+    $("baseBtn").title = st.can_baseline ? "" : "يجب إجراء فحص أولًا";
+
+    var auto = st.autoscan || {};
+    $("autoscanHint").textContent = auto.enabled
+      ? "الفحص التلقائي عند الإقلاع: بعد " + Math.round((auto.delay_ms || 3000) / 1000) + " ث عند تفعيل الحماية ووجود لقطة أساس."
+      : "الفحص التلقائي عند الإقلاع: معطّل.";
+
+    if (st.has_baseline) {
+      $("baseInfo").textContent = st.baseline_epoch ? fmtDate(st.baseline_epoch)
+                                                     : (st.baseline_time || "—");
+      $("baseSub").textContent = fmtNum(st.baseline_files) + " ملف محفوظ في اللقطة";
+    } else {
+      $("baseInfo").textContent = "لا توجد لقطة أساس";
+      $("baseSub").textContent = "شغّل فحصًا ثم اضغط «تعيين كلقطة أساس».";
+    }
+
+    var ls = st.last_scan || {};
+    var info = $("scanInfo"), sub = $("scanSub");
+    info.classList.remove("err");
+    if (scanning || ls.state === "running") {
+      info.textContent = "جاري الفحص…";
+      sub.textContent = fmtNum(ls.files_seen) + " ملف · " + fmtBytes(ls.bytes_hashed) + " · " + fmtSec(ls.elapsed_ms);
+    } else if (ls.state === "done") {
+      info.textContent = fmtDate(ls.time_epoch || 0);
+      var parts = [
+        fmtNum(ls.files) + " ملف",
+        fmtBytes(ls.bytes) + " تم هشها",
+        fmtSec(ls.elapsed_ms)
+      ];
+      var rate = fmtRate(ls.files, ls.elapsed_ms);
+      if (rate) parts.push(rate);
+      sub.textContent = parts.join(" · ");
+    } else if (ls.state === "error") {
+      info.textContent = "فشل الفحص";
+      info.classList.add("err");
+      sub.textContent = ls.error || "خطأ غير معروف";
+    } else {
+      info.textContent = "لم يتم بعد";
+      sub.textContent = "استخدم زر «افحص الآن» لبدء أول فحص.";
+    }
+
+    $("progressCard").classList.toggle("hidden", !scanning);
+    if (scanning) {
+      $("progressFiles").textContent = fmtNum(ls.files_seen);
+      $("progressBytes").textContent = fmtBytes(ls.bytes_hashed);
+      $("progressElapsed").textContent = fmtSec(ls.elapsed_ms);
+      $("progressPath").textContent = ls.current || "…";
+    }
+
+    var roots = st.roots || [];
+    $("rootsInfo").textContent = roots.length ? roots.join("  ·  ") : "—";
+
+    updateHint();
+    updateNote();
+  }
+
+  /* ---------- rendering: report ---------- */
+
+  function buildItem(e, inSuspList) {
+    var flags = e.flags || [];
+    var suspicious = false, severe = false;
+    flags.forEach(function (f) {
+      if (SUSP_FLAGS[f]) suspicious = true;
+      if (f === "known-bad" || f === "autoload-path") severe = true;
+    });
+
+    var cls = "item";
+    if (inSuspList || (suspicious && e.change !== "removed")) cls += " susp";
+    if (severe) cls += " severe";
+
+    var item = el("div", cls);
+    var top = el("div", "itop");
+    top.appendChild(el("span", "badge " + (e.change || "added"), CHANGE[e.change] || e.change || ""));
+    flags.forEach(function (f) {
+      top.appendChild(el("span", "flag " + (FLAG_CLS[f] || "blue"), FLAG_TXT[f] || f));
+    });
+    top.appendChild(el("span", "size", fmtBytes(e.size)));
+    item.appendChild(top);
+
+    var path = el("div", "path", e.path || "");
+    path.setAttribute("dir", "ltr");
+    item.appendChild(path);
+
+    var meta = [];
+    if (e.sha256) meta.push("SHA-256 " + e.sha256.slice(0, 16) + "…");
+    if (e.big) meta.push("ملف كبير — بدون هاش");
+    if (e.prev) {
+      meta.push("الحجم السابق " + fmtBytes(e.prev.size));
+      if (e.prev.sha256 && e.sha256 && e.prev.sha256 !== e.sha256) meta.push("الهاش تغيّر");
+    }
+    if (meta.length) {
+      var m = el("div", "meta", meta.join("  ·  "));
+      m.setAttribute("dir", "auto");
+      item.appendChild(m);
+    }
+    return item;
+  }
+
+  function renderSuspicious(counts) {
+    var box = $("suspList"), r = S.report;
+    box.textContent = "";
+    if (!r) {
+      box.appendChild(el("div", "empty", "لا توجد بيانات فحص بعد — اضغط «افحص الآن»."));
+      return;
+    }
+    var arr = r.suspicious || [];
+    var total = Number(counts.suspicious || arr.length || 0);
+    if (!arr.length) {
+      box.appendChild(el("div", "empty good", total > 0
+        ? "القائمة مختصرة في التقرير — راجع الأعداد في الأعلى."
+        : "لا توجد ملفات مشبوهة حتى الآن."));
+      return;
+    }
+    arr.slice(0, 100).forEach(function (e) { box.appendChild(buildItem(e, true)); });
+    if (total > 100) {
+      box.appendChild(el("div", "more", "وأكثر — " + fmtNum(total - 100) + " عنصرًا إضافيًا (يُعرض أول 100)"));
+    }
+  }
+
+  function renderList(id, arr, total, kind) {
+    var box = $(id);
+    box.textContent = "";
+    if (!S.report) {
+      box.appendChild(el("div", "empty", "لا توجد بيانات فحص بعد."));
+      return;
+    }
+    arr = arr || [];
+    total = Number(total || arr.length || 0);
+    if (!arr.length) {
+      var msg = kind === "added" ? "لا توجد ملفات جديدة."
+              : kind === "changed" ? "لا توجد ملفات معدّلة."
+              : "لا توجد ملفات محذوفة.";
+      box.appendChild(el("div", "empty", total > 0 ? "القائمة مختصرة في التقرير." : msg));
+      return;
+    }
+    arr.slice(0, 100).forEach(function (e) { box.appendChild(buildItem(e, false)); });
+    if (total > 100) {
+      box.appendChild(el("div", "more", "وأكثر — " + fmtNum(total - 100) + " عنصرًا إضافيًا (يُعرض أول 100)"));
+    }
+  }
+
+  function renderReport() {
+    var r = S.report;
+    var c = (r && r.counts) || { added: 0, changed: 0, removed: 0, suspicious: 0, files: 0 };
+
+    $("cAdded").textContent = fmtNum(c.added);
+    $("cChanged").textContent = fmtNum(c.changed);
+    $("cRemoved").textContent = fmtNum(c.removed);
+    $("cSusp").textContent = fmtNum(c.suspicious);
+    $("nAdded").textContent = fmtNum(c.added);
+    $("nChanged").textContent = fmtNum(c.changed);
+    $("nRemoved").textContent = fmtNum(c.removed);
+    $("suspCount").textContent = fmtNum(c.suspicious);
+    $("cardSusp").classList.toggle("hot", Number(c.suspicious) > 0);
+    $("cardSusp").classList.toggle("zero", !(Number(c.suspicious) > 0));
+
+    renderSuspicious(c);
+    renderList("listAdded", r ? r.added : null, c.added, "added");
+    renderList("listChanged", r ? r.changed : null, c.changed, "changed");
+    renderList("listRemoved", r ? r.removed : null, c.removed, "removed");
+
+    updateHint();
+    updateNote();
+  }
+
+  /* ---------- hint / note ---------- */
+
+  function updateHint() {
+    var st = S.status, r = S.report, hint = $("hint"), text = $("hintText");
+    if (!st) { hint.classList.add("hidden"); return; }
+
+    if (!st.has_baseline) {
+      hint.classList.remove("hidden");
+      if (st.scanning) {
+        text.textContent = "جاري الفحص… بعد انتهائه اضغط «تعيين كلقطة أساس» لحفظ الحالة الحالية.";
+      } else if (st.can_baseline) {
+        text.textContent = "تم الفحص. اضغط «تعيين كلقطة أساس» لحفظ الحالة الحالية، ثم أي ملف جديد أو معدّل سيظهر في التقرير.";
+      } else {
+        text.textContent = "لا توجد لقطة أساس بعد. اضغط «افحص الآن» لمسح المجلدات، ثم «تعيين كلقطة أساس» لحفظ الحالة.";
+      }
+    } else if (!r) {
+      hint.classList.remove("hidden");
+      text.textContent = st.scanning ? "جاري الفحص…" : "لقطة الأساس جاهزة. اضغط «افحص الآن» للتحقق من التغييرات.";
+    } else {
+      hint.classList.add("hidden");
+    }
+  }
+
+  function updateNote() {
+    var st = S.status, r = S.report, note = $("note"), text = $("noteText");
+    if (!st || !r) { note.classList.add("hidden"); return; }
+
+    if (!st.has_baseline && r.note) {
+      note.classList.remove("hidden");
+      text.textContent = "لا توجد لقطة أساس — التقرير الحالي يعرض كل الملفات كـ«جديد». عيّن لقطة أساس من نتيجة هذا الفحص ثم أعد الفحص للمقارنة.";
+    } else if (!st.scanning && st.has_baseline && Number(r.baseline_epoch || 0) !== Number(st.baseline_epoch || 0)) {
+      note.classList.remove("hidden");
+      text.textContent = "لقطة الأساس تغيّرت بعد هذا الفحص — اضغط «افحص الآن» لتحديث المقارنة.";
+    } else {
+      note.classList.add("hidden");
+    }
+  }
+
+  /* ---------- polling ---------- */
+
+  function poll() {
+    clearTimeout(S.timer);
+    var okStatus = false;
+
+    api("/api/status").then(function (st) {
+      okStatus = true;
+      S.status = st;
+      setConn(true);
+      renderStatus();
+    }).catch(function () {
+      setConn(false);
+    }).then(function () {
+      return api("/api/report").then(function (r) {
+        S.report = r;
+      }).catch(function (e) {
+        if (okStatus && e && e.status === 404) S.report = null;
+      });
+    }).then(function () {
+      renderReport();
+      var scanning = !!(S.status && S.status.scanning) && okStatus;
+      S.timer = setTimeout(poll, okStatus ? (scanning ? 2000 : 10000) : 3000);
+    });
+  }
+
+  /* ---------- actions ---------- */
+
+  function scanNow() {
+    if (!S.status) { toast("جارٍ التحميل…", false); return; }
+    if (S.status.scanning) return;
+    api("/api/scan", { method: "POST" }).then(function () {
+      toast("بدأ الفحص…", false);
+      poll();
+    }).catch(function (e) {
+      fail(e, "تعذّر بدء الفحص");
+      poll();
+    });
+  }
+
+  function setBaseline() {
+    if (!S.status || !S.status.can_baseline) {
+      toast("افحص أولًا ثم عيّن لقطة الأساس", true);
+      return;
+    }
+    api("/api/baseline", { method: "POST" }).then(function (j) {
+      toast("تم تعيين لقطة الأساس (" + fmtNum(j.files) + " ملف)", false);
+      poll();
+    }).catch(function (e) {
+      fail(e, "تعذّر تعيين لقطة الأساس");
+      poll();
+    });
+  }
+
+  function togglePower() {
+    if (!S.status) { toast("جارٍ التحميل…", false); return; }
+    if (S.busy) return;
+    var next = !S.status.enabled;
+    S.busy = true;
+    api("/api/enabled", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: next })
+    }).then(function () {
+      toast(next ? "تم تفعيل الحماية — الحماية شغّالة" : "تم إيقاف الحماية — الحماية متوقفة", false);
+      poll();
+    }).catch(function (e) {
+      fail(e, "تعذّر تغيير الحالة");
+      poll();
+    }).then(function () {
+      S.busy = false;
+    });
+  }
+
+  /* ---------- wiring ---------- */
+
+  $("power").addEventListener("click", togglePower);
+  $("scanBtn").addEventListener("click", scanNow);
+  $("baseBtn").addEventListener("click", setBaseline);
+
+  renderReport();
+  poll();
+})();
+</script>
+</body>
+</html>
