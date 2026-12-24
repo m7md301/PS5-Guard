@@ -1376,7 +1376,25 @@ footer .roots span[dir="ltr"]{font-family:ui-monospace,SFMono-Regular,Menlo,Cons
       "أي ملف غريب سيُستجوب… ثم يُنقل إلى العزل.",
       "الدوريات متمركزة على كل مسارات الإقلاع.",
       "لا مكان للمتطفلين في هذه المدينة.",
-      "مديرية الجريمة الإلكترونية — نراقب عن قرب."
+      "مديرية الجريمة الإلكترونية — نراقب عن قرب.",
+      "تقرير الدوريات: جوثام هادئة — كل الملفات مشتبه فيها، بس بهدوء.",
+      "الباتمان ما عنده صلاحية root… عشان كذا وظّفنا الحارس.",
+      "ملف ادّعى أنه «تحديث رسمي»، فطلبت منه البوابة يمر أول.",
+      "في جوثام، حتى الشبح يمر من البوابة قبل ما يدخل.",
+      "سنوات ننتظر GTA VI، وكفاية ثانيتين في العزل.",
+      "ما تسأل وش لقينا؛ اسأل ليش ذا الملف للحين عندك.",
+      "اللي يسمي ملفه final_final_v2_كراك.elf… العزل حاجز له مكان.",
+      "نصيحة الدوريات: أي payload ما تعرفه، لا تعطيه مفتاح البيت.",
+      "صار عندنا شعار ونشرة شرطة؛ الباتسجنال قريب — إن شاء الله.",
+      "أول ما اشتغلت البوابة، الملفات الغريبة بدت تستأذن قبل الدخول.",
+      "Kernel ما نحتاج؛ عيوننا في كل مسار أوتولود.",
+      "جرائم جوثام تنحل سلميًا: بلاغ، عزل، استرجاع، ثم قهوة.",
+      "قالوا الحارس read-only؛ قصدهم ما يخرب — مو ما يلاحظ.",
+      "PlayStation 5 ضد الدخيل: النتيجة 1–0 لصالح الكونسول.",
+      "ما فيه «ملف ثقة»؛ فيه 64 خانة hex وتفاصيل تخصّك.",
+      "بعض الملفات تعدّي من البوابة… وبعضها ما في بالها إلا العزل.",
+      "لا تقلق إذا حُجر ملفك؛ العزل خمس نجوم مع إمكانية استرجاع.",
+      "موظف جديد في المديرية: Aho-Corasick — سريع وما ينسى."
     ],
     en: [
       "All viruses will be arrested and executed.",
@@ -1384,7 +1402,25 @@ footer .roots span[dir="ltr"]{font-family:ui-monospace,SFMono-Regular,Menlo,Cons
       "Any strange file will be interrogated… then quarantined.",
       "Patrols are stationed on every autoload path.",
       "No place for intruders in this city.",
-      "Cyber Crime Division — watching closely."
+      "Cyber Crime Division — watching closely.",
+      "Patrol report: Gotham is quiet — every file looks suspicious, but politely.",
+      "Batman doesn't have root access… that's why we hired the Guard.",
+      "A file claimed to be an “official update”; the gate asked it to queue first.",
+      "In Gotham even ghosts pass through the gate before entering.",
+      "We waited years for GTA VI; two seconds in quarantine is not the wait.",
+      "Don't ask what we found. Ask why that file is still on your console.",
+      "Calling it final_final_v2_crack.elf won't help — quarantine has a folder for it.",
+      "Patrol tip: never hand a payload you don't know the keys to your house.",
+      "We've got a logo and a police bulletin; the Bat-Signal is coming.",
+      "Since the gate went up, strange files started asking for permission first.",
+      "No kernel hooks needed — our eyes are on every autoload path.",
+      "Gotham crime resolves peacefully: report, quarantine, restore, coffee.",
+      "Read-only means we don't break things — not that we don't notice.",
+      "PlayStation 5 vs intruder: 1–0.",
+      "A trusted file is not a vibe — it's 64 hex digits and some details.",
+      "Some files walk through the gate; some think only of quarantine.",
+      "Don't worry if your file is in quarantine: five stars, with restore.",
+      "New hire at the Cyber Crime Division: Aho-Corasick — fast, and never forgets."
     ]
   };
 
@@ -1727,8 +1763,8 @@ footer .roots span[dir="ltr"]{font-family:ui-monospace,SFMono-Regular,Menlo,Cons
     var st = S.status;
     if (!st) return;
 
-    $("ver").textContent = "v" + (st.version || "1.0.0");
-    $("footVer").textContent = "v" + (st.version || "1.0.0");
+    $("ver").textContent = "v" + (st.version || "1.0.1");
+    $("footVer").textContent = "v" + (st.version || "1.0.1");
 
     var on = !!st.enabled;
     var p = $("power");
