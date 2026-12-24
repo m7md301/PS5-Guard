@@ -496,6 +496,24 @@ data and fixtures and verifies **57 checks** through curl + python3:
 
 Total: **61 checks**.
 
+## Contributing suspicious samples
+
+Found a fake menu, a lookalike payload or a suspicious ELF? Reports help us grow the
+trust data without adding telemetry to the payload.
+
+1. Open a **Suspicious sample report** issue (the issue template asks for the metadata
+   and evidence).
+2. Include the **SHA-256, file name, size, source URL** and why it looks suspicious
+   (`elf-risk`, unknown autoload file, fake site, …) plus the Guard `elf` object.
+3. **Do not attach or link the binary publicly** and do not include keys, tokens or
+   personal data. If we need the file, we reply with a private drop method.
+4. Confirmed indicators go into `rules/known_bad_names.txt`, the known-bad hash rules
+   or the trust seed. You can also add a confirmed hash locally with
+   `POST /api/trust {"sha256":"…","verdict":"bad"}` and send it with the report.
+
+Security-sensitive reports (e.g. a Guard bypass) can use GitHub's private security
+advisory instead of a public issue.
+
 ## Security model & limitations (v1.0.0)
 
 - **Protects against:** LAN/Tailscale callers tampering with the API (now require a

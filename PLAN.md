@@ -100,3 +100,8 @@
 ## مؤجل (خارج النطاق)
 - real-time hooks/kernel drivers/memory scan — لا (خطر بلا فائدة).
 - DNS/adblock — مشروع منفصل موجود.
+
+### [ ] v1.1 — أفكار بعد v1
+- [x] **قناة بلاغات العينات**: README + `.github/ISSUE_TEMPLATE/sample-submission.md` (metadata فقط، لا ثنائيات علنية؛ مشاركة خاصة عند الحاجة).
+- [ ] collector اختياري + زر «أرسل للتحليل» في الواجهة (opt-in، بيانات أولًا ثم ملف بموافقة؛ HTTPS عبر المتصفح لا من الحارس).
+- [ ] نموذج صغير/شفاف على ميزات ELF (shadow mode) بعد تجميع corpus حقيقي.
