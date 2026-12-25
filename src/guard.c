@@ -2426,10 +2426,10 @@ static int sa_cmp_id(const void *a, const void *b)
 
 int guard_sysaudit_json(jbuf *b)
 {
-    sa_title  titles[SA_MAX_TITLES];
-    sa_issue  issues[SA_MAX_ISSUES];
-    char      unreg[SA_MAX_UNREG][16];
-    char      appnames[SA_MAX_TITLES][16];
+    sa_title *titles;
+    sa_issue *issues;
+    char     (*unreg)[16];
+    char     (*appnames)[16];
     char      root[GUARD_MAX_PATH + 32];
     char      path[GUARD_MAX_PATH + 96];
     char     *buf;
@@ -2438,8 +2438,19 @@ int guard_sysaudit_json(jbuf *b)
     DIR      *d;
     struct dirent *de;
 
-    memset(titles, 0, sizeof(titles));
-    memset(issues, 0, sizeof(issues));
+    /* These tables are ~170 KiB in total. Client threads run with a small
+     * default stack on the console, so keep them off the stack. */
+    titles = calloc(SA_MAX_TITLES, sizeof(*titles));
+    issues = calloc(SA_MAX_ISSUES, sizeof(*issues));
+    unreg = calloc(SA_MAX_UNREG, sizeof(*unreg));
+    appnames = calloc(SA_MAX_TITLES, sizeof(*appnames));
+    if (!titles || !issues || !unreg || !appnames) {
+        free(titles);
+        free(issues);
+        free(unreg);
+        free(appnames);
+        return -1;
+    }
 
     snprintf(root, sizeof(root), "%s/user/appmeta", G.sysroot);
     d = opendir(root);
@@ -2660,6 +2671,10 @@ int guard_sysaudit_json(jbuf *b)
         }
     }
     jb_puts(b, "]}}");
+    free(titles);
+    free(issues);
+    free(unreg);
+    free(appnames);
     return b->oom ? -1 : 0;
 }
 

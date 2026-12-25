@@ -1019,9 +1019,20 @@ int main(int argc, char **argv)
             continue;
         }
         *arg = fd;
-        if (pthread_create(&tid, NULL, client_thread, arg) != 0) {
-            free(arg);
-            close(fd);
+        {
+            pthread_attr_t attr;
+            int            rc;
+
+            /* The console's default thread stack is small; API handlers such
+             * as the system audit need more headroom than that. */
+            pthread_attr_init(&attr);
+            pthread_attr_setstacksize(&attr, 1024u * 1024u);
+            rc = pthread_create(&tid, &attr, client_thread, arg);
+            pthread_attr_destroy(&attr);
+            if (rc != 0) {
+                free(arg);
+                close(fd);
+            }
         }
     }
     return 0;
