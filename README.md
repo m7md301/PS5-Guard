@@ -1,12 +1,12 @@
 <p align="center"><img src="docs/logo.png" width="120" alt="PS5 Guard logo"></p>
 
-# PS5 Guard — v1.0.2 “Watchtower”
+# PS5 Guard — v1.0.3 “Watchtower”
 
 An intruder & tamper detector for modified PS5 consoles (FW 13.60, Y2JB, OnionHEN /
 etaHEN, ShadowMount+). It snapshots the homebrew folders and watch-listed config
 files as a **baseline**, diffs every scan, flags new/changed/removed files, explains
 why a file is risky, and can quarantine suspicious files reversibly — wrapped in a
-bilingual Arabic/English web UI with a Gotham City theme. Full plan in `PLAN.md`. **v1.0.1:** the Gotham police bulletin now rotates 24 jokes per language (was 6). **v1.0.2:** fixes the console crash on opening the dashboard — the system-audit tables moved from the thread stack to the heap, and HTTP worker threads now get a 1 MiB stack (the console default is too small for that handler).
+bilingual Arabic/English web UI with a Gotham City theme. Full plan in `PLAN.md`. **v1.0.1:** the Gotham police bulletin now rotates 24 jokes per language (was 6). **v1.0.3:** the Gotham police bulletin now carries 32 jokes per language (was 24). **v1.0.2:** fixes the console crash on opening the dashboard — the system-audit tables moved from the thread stack to the heap, and HTTP worker threads now get a 1 MiB stack (the console default is too small for that handler).
 
 - **Form factor:** single ELF payload (`ps5-guard.elf`) with an embedded HTTP server
   and a self-contained web UI (no external assets; the logo and favicon are embedded
