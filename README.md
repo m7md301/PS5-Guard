@@ -611,3 +611,16 @@ advisory instead of a public issue.
 - **Full threat model:** [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) ·
   [`SECURITY.md`](SECURITY.md).
 - **Last updated:** 2026-12-26.
+
+## License
+
+PS5 Guard is free software: you can redistribute it and/or modify it under the
+terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version.
+
+It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR
+PURPOSE. See the [`LICENSE`](LICENSE) file for the full text (GNU GPL v3).
+
+SPDX-License-Identifier: GPL-3.0-or-later
