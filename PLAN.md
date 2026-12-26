@@ -64,7 +64,7 @@
       57 فحصًا PASS. release v0.3.2.
 
 ### [x] v0.4 — تطبيق PS5 Guard على الشاشة الرئيسية (طلب المستخدم 2026-12-24)
-- [x] **`m7md301/PS5-Guard-App`** (PPSA99201) من قالب ps5-native-app-boilerplate: بلاطة «PS5 Guard»
+- [x] **`m7md301/PS5-Guard-App`** (PPSA99201 → **PPSA99362** في 1.000.053: PPSA99201 كان محجوزًا لمشروع Orbitals PS5-Port) من قالب ps5-native-app-boilerplate: بلاطة «PS5 Guard»
       على الرئيسية بأيقونة الشعار؛ يفحص Guard شغال (8080–8089) أو يرسل `/app0/assets/ps5-guard.elf`
       (v0.3.2) إلى المحمّل 9021، يقرأ `api_key` من `/data/ps5guard/guard.ini`، ويفتح المتصفح على
       `/?key=`؛ وإلا يعرض شاشة حالة. الإصدار 1.000.030 (CI + release). نُشر إلى `/data/homebrew/PPSA99201`
