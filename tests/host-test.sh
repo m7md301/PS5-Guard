@@ -200,7 +200,7 @@ ST=$(curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$MAIN/api/statu
 if python3 - "$ST" "$MAIN" "$ROOTS" <<'PY'
 import json, sys
 d = json.loads(sys.argv[1]); port = int(sys.argv[2]); roots = sys.argv[3].split(",")
-assert d["ok"] is True and d["version"] == "1.1.0"
+assert d["ok"] is True and d["version"] == "1.1.1"
 assert d["enabled"] is True and d["scanning"] is False
 assert d["has_baseline"] is False and d["baseline_files"] == 0
 assert d["last_scan"]["state"] == "never"

@@ -1,4 +1,4 @@
-# Makefile - PS5 Guard v1.1.0 (PS5 payload + host build)
+# Makefile - PS5 Guard v1.1.1 (PS5 payload + host build)
 #
 # Console payload (needs ps5-payload-sdk + host LLVM 18):
 #   export PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk

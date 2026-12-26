@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/logo.png" width="120" alt="PS5 Guard logo"></p>
 
-# PS5 Guard — v1.1.0 “Watchtower”
+# PS5 Guard — v1.1.1 “Watchtower”
 
 An intruder & tamper detector for modified PS5 consoles (FW 13.60, Y2JB, OnionHEN /
 etaHEN, ShadowMount+). It snapshots the homebrew folders and watch-listed config
@@ -25,6 +25,16 @@ bilingual Arabic/English web UI with a Gotham City theme. Full plan in `PLAN.md`
 - **Security docs:** [`SECURITY.md`](SECURITY.md) (reporting, posture, release
   integrity) and [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) (assets, adversaries,
   full detection catalog PG-001..PG-017, residual risks).
+
+## New in v1.1.1 (2026-12-26)
+
+Developer-flavoured bulletin: the Gotham police bulletin grew from 32 to **36 jokes
+per language**. Four are dry “civic news” flavours signed by the developer
+(`m7md301`) — e.g. a charity gala whose proceeds fund a migraine clinic for hackers,
+an Arkham wing for wrongfully quarantined files, and a line noting where the name
+keeps showing up. The UI footer now carries the copyright/licence line
+(`© 2026 m7md301 · GPL-3.0-or-later`), plus a small `AUTHORS` file. No scanner or
+reporting behaviour changed.
 
 ## New in v1.1.0 (2026-12-26)
 
@@ -613,6 +623,8 @@ advisory instead of a public issue.
 - **Last updated:** 2026-12-26.
 
 ## License
+
+Copyright © 2026 m7md301.
 
 PS5 Guard is free software: you can redistribute it and/or modify it under the
 terms of the GNU General Public License as published by the Free Software
