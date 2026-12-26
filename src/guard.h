@@ -11,7 +11,7 @@
 
 #include "json.h"
 
-#define GUARD_VERSION "1.0.3"
+#define GUARD_VERSION "1.1.0"
 #define GUARD_MAX_PATH 1024
 
 typedef struct {
@@ -82,6 +82,14 @@ void guard_autoscan_tick(void);
 /* Watch mode: call about once per second. Stat-only expiry check every
  * watch interval; a difference starts a full scan. */
 void guard_watch_tick(void);
+
+/* Scheduled scans: call about once per second. When scan_interval > 0,
+ * protection is enabled and a baseline exists, starts a full scan every
+ * scan_interval seconds (origin "sched"). */
+void guard_schedule_tick(void);
+
+/* Persist scan_interval= in guard.ini (0 disables periodic scans). */
+int guard_set_schedule(int interval_s, char *err, size_t errsz);
 
 /* Persist enabled= in guard.ini (other keys/lines kept) and update state.
  * Returns 0 on success, -1 on failure (err filled). */

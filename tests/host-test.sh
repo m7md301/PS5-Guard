@@ -200,7 +200,7 @@ ST=$(curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$MAIN/api/statu
 if python3 - "$ST" "$MAIN" "$ROOTS" <<'PY'
 import json, sys
 d = json.loads(sys.argv[1]); port = int(sys.argv[2]); roots = sys.argv[3].split(",")
-assert d["ok"] is True and d["version"] == "1.0.3"
+assert d["ok"] is True and d["version"] == "1.1.0"
 assert d["enabled"] is True and d["scanning"] is False
 assert d["has_baseline"] is False and d["baseline_files"] == 0
 assert d["last_scan"]["state"] == "never"
@@ -1095,6 +1095,153 @@ PY
   fi
 else
   bad "boot gate first server did not start"
+fi
+
+echo
+echo "== findings layer (v1.1) =="
+FDFIX="$WORK/findings/fix"; FDATA="$WORK/findings/data"; FCFG="$SYS/fcfg"
+mkdir -p "$FDFIX/payloads" "$FDFIX/homebrew" "$FCFG"
+printf 'stable\n' > "$FDFIX/homebrew/tool.txt"
+printf '\177ELF\002\001\001\000' > "$FDFIX/payloads/old.elf"
+printf 'local/old\n' > "$FCFG/autoload.txt"
+printf 'mode=1\n' > "$FCFG/other.ini"
+sleep 0.3
+if start_srv "$ELF_PORT" "$WORK/server-find.log" --data "$FDATA" --roots "$FDFIX" --config-paths "/fcfg/autoload.txt,/fcfg/other.ini" --no-auth --no-autoscan; then
+  FIND_PID=$LAST_PID
+  curl -s -o /dev/null -X POST "http://127.0.0.1:$ELF_PORT/api/scan"
+  wait_scan "$ELF_PORT" 100 >/dev/null 2>&1 || true
+  curl -s --max-time 5 "http://127.0.0.1:$ELF_PORT/api/report" > "$WORK/report-find0.json"
+  if python3 - "$WORK/report-find0.json" <<'PYF'
+import json, sys
+d = json.load(open(sys.argv[1]))
+fs = d["findings_summary"]
+assert fs == {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 1, "total": 1}, fs
+assert len(d["findings"]) == 1 and d["findings"][0]["id"] == "PG-017", d["findings"]
+f = d["findings"][0]
+assert f["severity"] == "info" and f["category"] == "hygiene"
+assert f["title"]["en"] and f["title"]["ar"] and f["what"]["en"] and f["why"]["ar"]
+PYF
+  then pass "findings: scan without baseline reports only PG-017 info"; else bad "findings no-baseline"; fi
+
+  CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$ELF_PORT/api/baseline")
+  [ "$CODE" = "200" ] && pass "findings: baseline set for the change fixture" || bad "findings baseline ($CODE)"
+
+  printf '\177ELF\002\001\001\000\001' > "$FDFIX/payloads/new.elf"
+  printf '#!/bin/sh\necho hi\n' > "$FDFIX/payloads/new.sh"
+  printf 'local/old\nlocal/new\n' > "$FCFG/autoload.txt"
+  printf 'mode=2\n' > "$FCFG/other.ini"
+  printf 'not an elf\n' > "$FDFIX/homebrew/masq.elf"
+  printf '\177ELF\002\001\001\000' > "$FDFIX/homebrew/GoldHEN_v2.0.1b.bin"
+  cp "$ELFFIX/risky.elf" "$FDFIX/homebrew/risky.elf"
+
+  curl -s -o /dev/null -X POST "http://127.0.0.1:$ELF_PORT/api/scan"
+  wait_scan "$ELF_PORT" 100 >/dev/null 2>&1 || true
+  curl -s --max-time 5 "http://127.0.0.1:$ELF_PORT/api/report" > "$WORK/report-find1.json"
+  if python3 - "$WORK/report-find1.json" <<'PYG'
+import json, sys
+d = json.load(open(sys.argv[1]))
+f = {x["id"]: x for x in d["findings"]}
+fs = d["findings_summary"]
+for want in ("PG-001", "PG-002", "PG-005", "PG-006", "PG-008", "PG-009", "PG-012", "PG-016"):
+    assert want in f, (want, sorted(f))
+assert f["PG-001"]["severity"] == "critical" and f["PG-001"]["count"] == 1, f["PG-001"]["count"]
+assert f["PG-002"]["severity"] == "high" and f["PG-002"]["count"] == 1, f["PG-002"]["count"]
+assert f["PG-005"]["count"] == 1 and f["PG-008"]["count"] == 1
+assert f["PG-006"]["count"] == 1 and f["PG-006"]["category"] == "persistence"
+assert f["PG-009"]["count"] >= 1 and f["PG-012"]["count"] >= 1
+assert f["PG-016"]["count"] >= 1
+ranks = [x["rank"] for x in d["findings"]]
+assert ranks == sorted(ranks, reverse=True), ranks
+assert fs["critical"] == 1 and fs["total"] == len(d["findings"])
+for x in d["findings"]:
+    assert x["items"], x["id"]
+    for lang in ("en", "ar"):
+        assert x["title"][lang] and x["what"][lang] and x["why"][lang] and x["check"][lang], (x["id"], lang)
+item = f["PG-002"]["items"][0]
+assert item["path"].endswith("/payloads/new.elf") and item["change"] == "added", item
+assert "elf" in item["flags"] and "autoload-path" in item["flags"]
+assert f["PG-001"]["items"][0]["path"].endswith("GoldHEN_v2.0.1b.bin")
+PYG
+  then pass "findings: PG-001/002/005/006/008/009/012/016 fire, severity ordered, bilingual, evidence attached"; else bad "findings catalog match"; fi
+
+  CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$ELF_PORT/api/baseline")
+  [ "$CODE" = "200" ] && pass "findings: re-baseline after reviewing the changes" || bad "findings rebaseline ($CODE)"
+
+  CODE=$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{"enabled":true}' -X POST "http://127.0.0.1:$ELF_PORT/api/gate")
+  printf '\177ELF\002\001\001\000\002' > "$FDFIX/payloads/gated.elf"
+  curl -s -o /dev/null -X POST "http://127.0.0.1:$ELF_PORT/api/scan"
+  wait_scan "$ELF_PORT" 100 >/dev/null 2>&1 || true
+  curl -s --max-time 5 "http://127.0.0.1:$ELF_PORT/api/report" > "$WORK/report-find2.json"
+  if [ "$CODE" = "200" ] && python3 - "$WORK/report-find2.json" <<'PYH'
+import json, sys
+d = json.load(open(sys.argv[1]))
+f = {x["id"]: x for x in d["findings"]}
+assert "PG-004" in f, sorted(f)
+g = f["PG-004"]
+assert g["severity"] == "high" and g["count"] == 1, g["count"]
+it = g["items"][0]
+assert it["path"].endswith("/payloads/gated.elf") and it["change"] == "gated" and it["qid"], it
+PYH
+  then pass "findings: gate quarantine raises PG-004 with a gated evidence item"; else bad "findings gate rule"; fi
+
+  echo "== scheduled scans (v1.1) =="
+  CODE=$(curl -s -o "$WORK/sched.json" -w '%{http_code}' -H 'Content-Type: application/json' -d '{"interval_s":2}' -X POST "http://127.0.0.1:$ELF_PORT/api/schedule")
+  ST=$(curl -s --max-time 5 "http://127.0.0.1:$ELF_PORT/api/status")
+  if [ "$CODE" = "200" ] && grep -q '^scan_interval=2$' "$FDATA/guard.ini" && python3 - "$WORK/sched.json" "$ST" <<'PYI'
+import json, sys
+j = json.load(open(sys.argv[1])); st = json.loads(sys.argv[2])
+assert j["ok"] is True and j["interval_s"] == 2, j
+assert st["schedule"]["interval_s"] == 2, st["schedule"]
+assert st["schedule"]["runs"] == 0
+PYI
+  then pass "schedule: POST /api/schedule -> scan_interval=2 persisted + exposed in status"; else bad "schedule set"; fi
+
+  SCHED_OK=0; i=0
+  while [ "$i" -lt 60 ]; do
+    if curl -s --max-time 5 "http://127.0.0.1:$ELF_PORT/api/history?limit=5" | python3 -c 'import json,sys; h=json.load(sys.stdin).get("history",[]); sys.exit(0 if any(x.get("origin")=="sched" for x in h) else 1)' 2>/dev/null; then
+      SCHED_OK=1; break
+    fi
+    i=$((i + 1)); sleep 0.2
+  done
+  [ "$SCHED_OK" = "1" ] && pass "schedule: periodic scan ran by itself (origin sched in history)" || bad "schedule tick"
+
+  ST=$(curl -s --max-time 5 "http://127.0.0.1:$ELF_PORT/api/status")
+  if python3 - "$ST" <<'PYJ'
+import json, sys
+st = json.loads(sys.argv[1]); sc = st["schedule"]
+assert sc["runs"] >= 1 and sc["last_epoch"] > 0, sc
+PYJ
+  then pass "schedule: status counts runs and last run epoch"; else bad "schedule status counters"; fi
+
+  CODE=$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{"interval_s":0}' -X POST "http://127.0.0.1:$ELF_PORT/api/schedule")
+  ST=$(curl -s --max-time 5 "http://127.0.0.1:$ELF_PORT/api/status")
+  if [ "$CODE" = "200" ] && grep -q '^scan_interval=0$' "$FDATA/guard.ini" && python3 - "$ST" <<'PYK'
+import json, sys
+d = json.loads(sys.argv[1]); assert d["schedule"]["interval_s"] == 0
+PYK
+  then pass "schedule: interval_s=0 disables and persists"; else bad "schedule off"; fi
+
+  CODE=$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{"interval_s":999999}' -X POST "http://127.0.0.1:$ELF_PORT/api/schedule")
+  [ "$CODE" = "400" ] && pass "schedule: out-of-range interval rejected 400" || bad "schedule range ($CODE)"
+  CODE=$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{"interval_s":"x"}' -X POST "http://127.0.0.1:$ELF_PORT/api/schedule")
+  [ "$CODE" = "400" ] && pass "schedule: non-integer interval rejected 400" || bad "schedule bad body ($CODE)"
+  CODE=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$ELF_PORT/api/schedule")
+  [ "$CODE" = "405" ] && pass "schedule: GET /api/schedule -> 405" || bad "schedule method ($CODE)"
+
+  echo "== findings UI + export (v1.1) =="
+  curl -s --max-time 5 "http://127.0.0.1:$ELF_PORT/" > "$WORK/index-v11.html"
+  if grep -q 'id="findingsCard"' "$WORK/index-v11.html" && grep -q 'id="copyReportBtn"' "$WORK/index-v11.html" && \
+     grep -q 'id="downloadReportBtn"' "$WORK/index-v11.html" && grep -q 'function buildReportMarkdown' "$WORK/index-v11.html" && \
+     grep -q 'id="schedSel"' "$WORK/index-v11.html" && grep -q 'function renderFindings' "$WORK/index-v11.html" && \
+     grep -q 'findEvidence' "$WORK/index-v11.html"; then
+    pass "UI v1.1: findings card, evidence, copy/download buttons, schedule select wired"
+  else
+    bad "UI v1.1 findings markup"
+  fi
+
+  kill "$FIND_PID" 2>/dev/null
+else
+  bad "findings server did not start"
 fi
 
 echo

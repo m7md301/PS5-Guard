@@ -539,6 +539,38 @@ footer .roots span[dir="ltr"]{font-family:ui-monospace,SFMono-Regular,Menlo,Cons
 .sys-item{display:flex;gap:6px 10px;flex-wrap:wrap;align-items:baseline;padding:5px 0;border-bottom:1px dashed var(--line);font-size:12px}
 .sys-id{font-weight:700;direction:ltr}
 .sys-detail{color:var(--muted);direction:ltr;word-break:break-word}
+/* findings + schedule (v1.1) */
+.findSummary{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 10px}
+.fchip{font-size:12px;font-weight:700;padding:3px 10px;border-radius:999px;border:1px solid var(--line);color:var(--muted)}
+.fchip.critical{background:rgba(255,90,90,.22);color:#ffd4d4;border-color:rgba(255,90,90,.66)}
+.fchip.high{background:rgba(255,90,90,.13);color:#ffb9b9;border-color:rgba(255,90,90,.46)}
+.fchip.medium{background:rgba(245,185,74,.12);color:#ffd58c;border-color:rgba(245,185,74,.4)}
+.fchip.low{background:rgba(90,162,255,.1);color:#b6d8ff;border-color:rgba(90,162,255,.32)}
+.fchip.info{background:rgba(147,160,179,.1);color:var(--muted);border-color:var(--line)}
+.fchip.zero{opacity:.45}
+.finding{border:1px solid var(--line);border-radius:12px;background:var(--panel2);margin:8px 0;overflow:hidden}
+.finding>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:8px;padding:10px 12px;flex-wrap:wrap}
+.finding>summary::-webkit-details-marker{display:none}
+.finding>summary .fid{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;color:var(--dim);direction:ltr}
+.finding>summary .ftitle{font-weight:700;flex:1;min-width:180px}
+.finding>summary .fcnt{font-size:12px;color:var(--muted)}
+.fsev{font-size:11px;font-weight:800;padding:2px 8px;border-radius:999px;border:1px solid var(--line);letter-spacing:.3px}
+.fsev.critical,.fsev.high{background:rgba(255,90,90,.16);color:#ffc2c2;border-color:rgba(255,90,90,.5)}
+.fsev.medium{background:rgba(245,185,74,.14);color:#ffd58c;border-color:rgba(245,185,74,.42)}
+.fsev.low{background:rgba(90,162,255,.12);color:#b6d8ff;border-color:rgba(90,162,255,.34)}
+.fsev.info{background:rgba(147,160,179,.12);color:var(--muted);border-color:var(--line)}
+.fbody{padding:2px 12px 12px;border-top:1px solid var(--line)}
+.fbody p{margin:8px 0;font-size:13.5px;line-height:1.65}
+.fcat{font-size:12px;color:var(--dim);margin-top:8px}
+.fevBox{margin-top:8px}
+.fevBox>summary{cursor:pointer;font-size:12.5px;color:var(--muted);font-weight:700}
+.fev{margin:6px 0 0;padding:0;list-style:none}
+.fev li{font-size:12px;padding:6px 8px;border:1px dashed var(--line);border-radius:8px;margin:5px 0;direction:ltr;word-break:break-all}
+.fev .fpath{color:var(--txt);font-weight:600}
+.fev .fmeta{color:var(--muted);margin-top:2px}
+.fmore{font-size:12px;color:var(--dim);padding:4px 2px}
+.findActions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.schedSel{background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:10px;padding:8px 10px;font:inherit;font-size:13px;max-width:190px}
 </style>
 </head>
 <body>
@@ -647,6 +679,16 @@ footer .roots span[dir="ltr"]{font-family:ui-monospace,SFMono-Regular,Menlo,Cons
     <div class="count susp zero" id="cardSusp"><div class="num" id="cSusp">0</div><div class="lbl" data-i18n="suspicious">مشبوه</div></div>
   </section>
 
+  <section class="card" id="findingsCard" aria-label="نتائج التحليل" data-i18n-aria="findAria">
+    <h2><span data-i18n="findHeading">نتائج التحليل</span> <span class="pill danger" id="findTotal">0</span></h2>
+    <div id="findSummary" class="findSummary"></div>
+    <div id="findList" class="findList"></div>
+    <div class="findActions">
+      <button id="copyReportBtn" class="btn-sm" type="button" data-i18n="findCopy">نسخ التقرير للـAI</button>
+      <button id="downloadReportBtn" class="btn-sm" type="button" data-i18n="findDownload">تنزيل التقرير (.md)</button>
+    </div>
+  </section>
+
   <section id="hint" class="hint hidden"><b data-i18n="hintTitle">تلميح</b><span id="hintText"></span></section>
   <section id="note" class="note hidden"><span id="noteText"></span></section>
 
@@ -718,6 +760,10 @@ footer .roots span[dir="ltr"]{font-family:ui-monospace,SFMono-Regular,Menlo,Cons
 
   <section class="card settings" id="settingsCard" aria-label="الحماية المتقدمة" data-i18n-aria="settingsTitle">
     <h2><span data-i18n="settingsTitle">الحماية المتقدمة</span></h2>
+    <div class="setRow">
+      <div class="setTxt"><b data-i18n="schedLabel">الفحص الدوري</b><span id="schedDesc"></span></div>
+      <select id="schedSel" class="schedSel" aria-label="الفحص الدوري" data-i18n-aria="schedLabel"></select>
+    </div>
     <div class="setRow">
       <div class="setTxt"><b data-i18n="watchLabel">المراقبة التلقائية (watch)</b><span id="watchDesc"></span></div>
       <button id="watchBtn" class="tgBtn" type="button">—</button>
@@ -1010,6 +1056,45 @@ footer .roots span[dir="ltr"]{font-family:ui-monospace,SFMono-Regular,Menlo,Cons
       watchOffToast: "تم إيقاف المراقبة التلقائية",
       gateLabel: "بوابة الأوتولود (gate)",
       gateDesc: "تعزل أي ELF/سكربت جديد غير موثوق في مسارات الأوتولود حتى تعتمده (تحتاج لقطة أساس).",
+      /* findings (v1.1) */
+      findAria: "نتائج التحليل",
+      findHeading: "نتائج التحليل",
+      findWhat: "ما معناه:",
+      findWhy: "ليش مهم:",
+      findCheck: "تحقق:",
+      findEvidence: "الأدلة ({n})",
+      findMoreItems: "و{n} ملفًا آخر…",
+      findEmpty: "ما فيه نتائج تحتاج انتباه — الوضع نظيف.",
+      findOldReport: "هذا التقرير من نسخة أقدم بدون طبقة التحليل. أعد الفحص.",
+      findCopy: "نسخ التقرير للـAI",
+      findDownload: "تنزيل التقرير (.md)",
+      findCopied: "تم نسخ التقرير",
+      findCopyFail: "تعذّر النسخ — جرّب التنزيل",
+      findDownloadFail: "تعذّر التنزيل",
+      findNoReport: "لا يوجد تقرير بعد",
+      findCat_integrity: "نزاهة",
+      findCat_persistence: "استمرارية",
+      findCat_config: "إعدادات",
+      findCat_code: "كود",
+      findCat_hygiene: "نظافة",
+      sev_critical: "حرج",
+      sev_high: "عالي",
+      sev_medium: "متوسط",
+      sev_low: "منخفض",
+      sev_info: "معلومة",
+      gated: "محجور بالبوابة",
+      /* scheduled scans (v1.1) */
+      schedLabel: "الفحص الدوري",
+      schedDescOff: "متوقف — الفحص يدوي فقط.",
+      schedDescOn: "يفحص تلقائيًا {t} (عند تفعيل الحماية ووجود خط أساس).",
+      schedOff: "متوقف",
+      sched15: "كل 15 دقيقة",
+      sched1h: "كل ساعة",
+      sched6h: "كل 6 ساعات",
+      sched24h: "كل 24 ساعة",
+      schedCustom: "كل {n} ثانية",
+      schedSet: "تم ضبط الفحص الدوري: {t}",
+      schedFail: "تعذّر ضبط الفحص الدوري",
       gateConfirm: "تشغيل البوابة؟ أي بيلود جديد غير موثوق في مسارات الأوتولود سيُنقل إلى العزل حتى تعتمده.",
       gateOnToast: "تم تشغيل بوابة الأوتولود",
       gateOffToast: "تم إيقاف بوابة الأوتولود",
@@ -1049,7 +1134,7 @@ footer .roots span[dir="ltr"]{font-family:ui-monospace,SFMono-Regular,Menlo,Cons
       historyHeading: "سجل الفحوصات",
       historyAria: "سجل الفحوصات",
       historyEmpty: "لا فحوصات مسجلة بعد.",
-      hist_manual: "يدوي", hist_boot: "إقلاع", hist_watch: "مراقبة", hist_gate: "بوابة",
+      hist_manual: "يدوي", hist_boot: "إقلاع", hist_watch: "مراقبة", hist_gate: "بوابة", hist_sched: "مجدول",
       elfScore: "درجة {n}",
       elfWx: "قسم W+X",
       elfEntropyHigh: "قسم عالي العشوائية",
@@ -1257,6 +1342,43 @@ footer .roots span[dir="ltr"]{font-family:ui-monospace,SFMono-Regular,Menlo,Cons
       watchOffToast: "Auto watch disabled",
       gateLabel: "Autoload gate",
       gateDesc: "Quarantines any new unverified ELF/script in autoload paths until you trust it (needs a baseline).",
+      findAria: "Analysis findings",
+      findHeading: "Analysis findings",
+      findWhat: "What:",
+      findWhy: "Why it matters:",
+      findCheck: "Check:",
+      findEvidence: "Evidence ({n})",
+      findMoreItems: "{n} more file(s)…",
+      findEmpty: "Nothing needs attention — looks clean.",
+      findOldReport: "This report predates the analysis layer. Run a scan again.",
+      findCopy: "Copy report for AI",
+      findDownload: "Download report (.md)",
+      findCopied: "Report copied",
+      findCopyFail: "Copy failed — try download",
+      findDownloadFail: "Download failed",
+      findNoReport: "No report yet",
+      findCat_integrity: "integrity",
+      findCat_persistence: "persistence",
+      findCat_config: "config",
+      findCat_code: "code",
+      findCat_hygiene: "hygiene",
+      sev_critical: "critical",
+      sev_high: "high",
+      sev_medium: "medium",
+      sev_low: "low",
+      sev_info: "info",
+      gated: "gated",
+      schedLabel: "Scheduled scan",
+      schedDescOff: "Off — manual scans only.",
+      schedDescOn: "Runs automatically {t} (while protection is on and a baseline exists).",
+      schedOff: "Off",
+      sched15: "Every 15 minutes",
+      sched1h: "Every hour",
+      sched6h: "Every 6 hours",
+      sched24h: "Every 24 hours",
+      schedCustom: "Every {n}s",
+      schedSet: "Scheduled scan set: {t}",
+      schedFail: "Could not set the schedule",
       gateConfirm: "Enable the gate? Any new unverified payload in autoload paths will be quarantined until you trust it.",
       gateOnToast: "Autoload gate enabled",
       gateOffToast: "Autoload gate disabled",
@@ -1295,7 +1417,7 @@ footer .roots span[dir="ltr"]{font-family:ui-monospace,SFMono-Regular,Menlo,Cons
       historyHeading: "Scan history",
       historyAria: "Scan history",
       historyEmpty: "No scans recorded yet.",
-      hist_manual: "manual", hist_boot: "boot", hist_watch: "watch", hist_gate: "gate",
+      hist_manual: "manual", hist_boot: "boot", hist_watch: "watch", hist_gate: "gate", hist_sched: "scheduled",
       elfScore: "score {n}",
       elfWx: "W+X segment",
       elfEntropyHigh: "high-entropy section",
@@ -1987,6 +2109,7 @@ footer .roots span[dir="ltr"]{font-family:ui-monospace,SFMono-Regular,Menlo,Cons
     renderList("listChanged", r ? r.changed : null, c.changed, "changed");
     renderList("listRemoved", r ? r.removed : null, c.removed, "removed");
     renderConfig();
+    renderFindings();
 
     updateHint();
     updateNote();
@@ -2303,6 +2426,291 @@ footer .roots span[dir="ltr"]{font-family:ui-monospace,SFMono-Regular,Menlo,Cons
 
   /* ---------- rendering: settings / ports / notifications ---------- */
 
+  /* ---------- findings (v1.1) ---------- */
+
+  function findTx(o) {
+    if (!o) return "";
+    return o[LANG] || o.en || o.ar || "";
+  }
+
+  function elfLine(e) {
+    if (!e || !e.elf) return "";
+    var x = e.elf;
+    var ep = ["ELF", "score " + x.score];
+    if (x.wx) ep.push("W^X");
+    if (x.high_sec) ep.push(t("elfEntropyHigh"));
+    ep.push("ent " + Number(x.entropy_max || 0).toFixed(2));
+    if (x.imports !== undefined) ep.push("imports " + x.imports);
+    if (x.strings && x.strings.length) ep.push(x.strings.join(", "));
+    return ep.join(" · ");
+  }
+
+  function renderFindings() {
+    var r = S.report, box = $("findList"), sum = $("findSummary");
+    if (!box) return;
+    box.textContent = "";
+    sum.textContent = "";
+    var arr = (r && r.findings) || [];
+    var fs = (r && r.findings_summary) || {};
+    var total = Number(fs.total || arr.length || 0);
+    $("findTotal").textContent = fmtNum(total);
+    if (!r) {
+      box.appendChild(el("div", "empty", t("noScanData")));
+      return;
+    }
+    if (!r.findings) {
+      box.appendChild(el("div", "empty", t("findOldReport")));
+      return;
+    }
+    ["critical", "high", "medium", "low", "info"].forEach(function (k) {
+      var n = Number(fs[k] || 0);
+      sum.appendChild(el("span", "fchip " + k + (n ? "" : " zero"),
+                         t("sev_" + k) + " " + fmtNum(n)));
+    });
+    if (!arr.length) {
+      box.appendChild(el("div", "empty good", t("findEmpty")));
+      return;
+    }
+    arr.forEach(function (f) {
+      var sev = String(f.severity || "info");
+      var det = document.createElement("details");
+      det.className = "finding sev-" + sev;
+      if (sev === "critical" || sev === "high") det.open = true;
+      var sm = document.createElement("summary");
+      sm.appendChild(el("span", "fsev " + sev, t("sev_" + sev)));
+      sm.appendChild(el("span", "fid", f.id || ""));
+      sm.appendChild(el("span", "ftitle", findTx(f.title)));
+      sm.appendChild(el("span", "fcnt", "× " + fmtNum(f.count || 0)));
+      det.appendChild(sm);
+
+      var body = el("div", "fbody");
+      body.appendChild(el("div", "fcat", t("findCat_" + (f.category || "hygiene"))));
+      [["findWhat", f.what], ["findWhy", f.why], ["findCheck", f.check]].forEach(function (p) {
+        var para = el("p");
+        para.appendChild(el("b", "", t(p[0]) + " "));
+        para.appendChild(document.createTextNode(findTx(p[1])));
+        body.appendChild(para);
+      });
+      var items = f.items || [];
+      var cnt = Number(f.count || items.length || 0);
+      if (cnt > 0) {
+        var evb = document.createElement("details");
+        evb.className = "fevBox";
+        var evs = document.createElement("summary");
+        evs.textContent = t("findEvidence", { n: fmtNum(cnt) });
+        evb.appendChild(evs);
+        var ul = el("ul", "fev");
+        items.forEach(function (e) {
+          var li = document.createElement("li");
+          li.appendChild(el("div", "fpath", e.path || ""));
+          var bits = [];
+          if (e.change) bits.push(t(e.change));
+          if ((e.flags || []).length) {
+            bits.push(e.flags.map(function (fl) { return flagText(fl); }).join(", "));
+          }
+          if (e.sha256) bits.push("sha256 " + String(e.sha256).slice(0, 16) + "…");
+          if (e.qid) bits.push("id " + e.qid);
+          var eln = elfLine(e);
+          if (eln) bits.push(eln);
+          if (bits.length) li.appendChild(el("div", "fmeta", bits.join(" · ")));
+          ul.appendChild(li);
+        });
+        evb.appendChild(ul);
+        if (cnt > items.length) {
+          evb.appendChild(el("div", "fmore", t("findMoreItems", { n: fmtNum(cnt - items.length) })));
+        }
+        body.appendChild(evb);
+      }
+      det.appendChild(body);
+      box.appendChild(det);
+    });
+  }
+
+  function buildReportMarkdown() {
+    var r = S.report, st = S.status || {};
+    if (!r) return "";
+    var ar = LANG === "ar";
+    function tx(o) { return o ? (o[LANG] || o.en || o.ar || "") : ""; }
+    var out = [];
+    out.push("# PS5 Guard — " + (ar ? "تقرير فحص النزاهة" : "Integrity scan report"));
+    out.push("");
+    out.push((ar ? "- النسخة: " : "- Version: ") + (r.version || st.version || ""));
+    out.push((ar ? "- وقت الفحص: " : "- Scan time: ") + (r.time || "—"));
+    out.push((ar ? "- الملفات: " : "- Files: ") + (r.files || 0) +
+             (ar ? " · بايت: " : " · bytes: ") + (r.bytes_hashed || 0));
+    if (r.has_baseline) {
+      out.push((ar ? "- خط الأساس: " : "- Baseline: ") + (r.baseline_time || ""));
+      if (st.baseline_sha256) out.push("- Baseline SHA-256: " + st.baseline_sha256);
+      if (st.baseline_hmac) out.push("- Baseline HMAC-SHA256: " + st.baseline_hmac);
+    } else {
+      out.push(ar ? "- خط الأساس: لا يوجد" : "- Baseline: none");
+    }
+    var w = st.watch || {}, g = st.gate || {}, sc = st.schedule || {};
+    out.push((ar ? "- المراقبة: " : "- Watch: ") + (w.enabled ? (ar ? "شغالة" : "on") : (ar ? "متوقفة" : "off")) +
+             (ar ? " · البوابة: " : " · Gate: ") + (g.enabled ? (ar ? "شغالة" : "on") : (ar ? "متوقفة" : "off")) +
+             (ar ? " · الفحص الدوري: " : " · Scheduled: ") +
+             (Number(sc.interval_s || 0) > 0 ? (sc.interval_s + "s") : (ar ? "متوقف" : "off")));
+    var c = r.counts || {};
+    out.push((ar ? "- التغييرات: جديد " : "- Changes: added ") + (c.added || 0) +
+             (ar ? " · معدّل " : " · changed ") + (c.changed || 0) +
+             (ar ? " · محذوف " : " · removed ") + (c.removed || 0) +
+             (ar ? " · مشبوه " : " · suspicious ") + (c.suspicious || 0));
+    var fs = r.findings_summary || {};
+    out.push((ar ? "- النتائج: " : "- Findings: ") + (fs.total || 0) + " (" +
+             (ar ? "حرج " : "critical ") + (fs.critical || 0) + ", " +
+             (ar ? "عالي " : "high ") + (fs.high || 0) + ", " +
+             (ar ? "متوسط " : "medium ") + (fs.medium || 0) + ", " +
+             (ar ? "منخفض " : "low ") + (fs.low || 0) + ", " +
+             (ar ? "معلومة " : "info ") + (fs.info || 0) + ")");
+    out.push("");
+    out.push("## " + (ar ? "النتائج" : "Findings"));
+    (r.findings || []).forEach(function (f) {
+      out.push("");
+      out.push("### " + f.id + " · " + String(f.severity || "info").toUpperCase() + " · " +
+               (f.category || "") + " — " + tx(f.title) + " (" + (f.count || 0) + ")");
+      out.push("- " + (ar ? "ما معناه: " : "What: ") + tx(f.what));
+      out.push("- " + (ar ? "ليش خطير: " : "Why: ") + tx(f.why));
+      out.push("- " + (ar ? "تحقق: " : "Check: ") + tx(f.check));
+      var items = f.items || [];
+      if (items.length) {
+        out.push("- " + (ar ? "الأدلة:" : "Evidence:"));
+        items.slice(0, 12).forEach(function (e) {
+          var line = "  - `" + (e.path || "") + "`";
+          if (e.change) line += " (" + e.change + ")";
+          if ((e.flags || []).length) line += " [" + e.flags.join(", ") + "]";
+          if (e.sha256) line += " sha256:" + String(e.sha256).slice(0, 16) + "…";
+          if (e.elf) {
+            var x = e.elf;
+            line += " · ELF score " + x.score;
+            if (x.wx) line += " WX";
+            if (x.high_sec) line += " high-entropy-section";
+            line += " ent " + Number(x.entropy_max || 0).toFixed(2) + " imports " + (x.imports || 0);
+          }
+          out.push(line);
+        });
+        if ((f.count || 0) > items.length) {
+          out.push("  - … +" + ((f.count || 0) - items.length) + (ar ? " أخرى" : " more"));
+        }
+      }
+    });
+    if (!(r.findings || []).length) out.push(ar ? "(لا شيء)" : "(none)");
+    var susp = r.suspicious || [];
+    if (susp.length) {
+      out.push("");
+      out.push("## " + (ar ? "الملفات المشبوهة (خام)" : "Suspicious files (raw)"));
+      susp.slice(0, 30).forEach(function (e) {
+        out.push("- `" + (e.path || "") + "` (" + (e.change || "") + ")" +
+                 ((e.flags || []).length ? " [" + e.flags.join(", ") + "]" : ""));
+      });
+      if (susp.length > 30) out.push("- …");
+    }
+    out.push("");
+    out.push("---");
+    if (ar) {
+      out.push("أنت محلل أمني خبير. اقرأ تقرير PS5 Guard أعلاه واشرحه لي بالعربية: (1) ما أهم مشكلة وليش؟ (2) ما مدى خطورتها؟ (3) ما الذي أتحقق منه يدويًا؟ (4) ما الخطوة التالية؟ اعتمد على الأدلة الموجودة فقط ولا تخترع تفاصيل غير مذكورة.");
+    } else {
+      out.push("You are a security analyst. Read the PS5 Guard report above and explain: (1) what matters most and why, (2) how serious it is, (3) what I should verify manually, (4) the next step. Use only the evidence in the report; do not invent details.");
+    }
+    out.push("");
+    return out.join("\n");
+  }
+
+  function copyReport() {
+    if (!S.report) { toast(t("findNoReport"), true); return; }
+    var md = buildReportMarkdown();
+    function fallback() {
+      try {
+        var ta = document.createElement("textarea");
+        ta.value = md;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.top = "-1000px";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        var ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+        toast(ok ? t("findCopied") : t("findCopyFail"), !ok);
+      } catch (e) { toast(t("findCopyFail"), true); }
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(md).then(function () {
+        toast(t("findCopied"), false);
+      }).catch(fallback);
+    } else {
+      fallback();
+    }
+  }
+
+  function downloadReport() {
+    if (!S.report) { toast(t("findNoReport"), true); return; }
+    try {
+      var md = buildReportMarkdown();
+      var blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement("a");
+      var d = new Date();
+      function p2(n) { return (n < 10 ? "0" : "") + n; }
+      a.href = url;
+      a.download = "ps5-guard-report-" + d.getFullYear() + p2(d.getMonth() + 1) +
+                   p2(d.getDate()) + "-" + p2(d.getHours()) + p2(d.getMinutes()) + ".md";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
+    } catch (e) { toast(t("findDownloadFail"), true); }
+  }
+
+  /* ---------- scheduled scans (v1.1) ---------- */
+
+  var SCHED_OPTS = [0, 900, 3600, 21600, 86400];
+
+  function schedLabel(s) {
+    if (!s) return t("schedOff");
+    if (s === 900) return t("sched15");
+    if (s === 3600) return t("sched1h");
+    if (s === 21600) return t("sched6h");
+    if (s === 86400) return t("sched24h");
+    return t("schedCustom", { n: s });
+  }
+
+  function renderSchedule() {
+    var sel = $("schedSel");
+    if (!sel) return;
+    var st = S.status || {};
+    var sc = st.schedule || {};
+    var cur = Number(sc.interval_s || 0);
+    sel.textContent = "";
+    var opts = SCHED_OPTS.slice();
+    if (opts.indexOf(cur) < 0) opts.push(cur);
+    opts.sort(function (a, b) { return a - b; });
+    opts.forEach(function (v) {
+      var o = document.createElement("option");
+      o.value = String(v);
+      o.textContent = schedLabel(v);
+      if (v === cur) o.selected = true;
+      sel.appendChild(o);
+    });
+    $("schedDesc").textContent = cur > 0
+      ? t("schedDescOn", { t: schedLabel(cur) })
+      : t("schedDescOff");
+  }
+
+  function setSchedule(v) {
+    var n = Number(v) || 0;
+    api("/api/schedule", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ interval_s: n })
+    }).then(function (j) {
+      toast(t("schedSet", { t: schedLabel(Number(j.interval_s || 0)) }), false);
+      poll();
+    }).catch(function (e) {
+      fail(e, "schedFail");
+      poll();
+    });
+  }
+
   function renderSettings() {
     var st = S.status || {};
     var w = st.watch || {};
@@ -2325,6 +2733,7 @@ footer .roots span[dir="ltr"]{font-family:ui-monospace,SFMono-Regular,Menlo,Cons
     gb.classList.toggle("on", !!g.enabled);
 
     $("logoutRow").classList.toggle("hidden", !(S.auth && S.auth.required));
+    renderSchedule();
   }
 
   function renderPorts() {
@@ -2807,6 +3216,9 @@ footer .roots span[dir="ltr"]{font-family:ui-monospace,SFMono-Regular,Menlo,Cons
   });
   $("watchBtn").addEventListener("click", toggleWatch);
   $("gateBtn").addEventListener("click", toggleGate);
+  $("schedSel").addEventListener("change", function () { setSchedule(this.value); });
+  $("copyReportBtn").addEventListener("click", copyReport);
+  $("downloadReportBtn").addEventListener("click", downloadReport);
   $("notifBtn").addEventListener("click", askNotifications);
   $("portsBtn").addEventListener("click", runPorts);
   $("logoutBtn").addEventListener("click", doLogout);

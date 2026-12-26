@@ -169,6 +169,11 @@ typedef struct {
 
     int      gate_enabled;
 
+    int      scan_interval_s;      /* 0 = off; else seconds between scans */
+    int64_t  sched_next_ms;
+    int64_t  sched_last_epoch;
+    uint64_t sched_runs;
+
     uint64_t alert_seq;
     int64_t  alert_epoch;
     char     alert_kind[24];
@@ -644,6 +649,10 @@ static void ini_load(const char *path)
                 G.watch_interval_s = v;
         } else if (strcmp(p, "gate") == 0) {
             G.gate_enabled = atoi(val) != 0;
+        } else if (strcmp(p, "scan_interval") == 0) {
+            int v = atoi(val);
+            if (v >= 0 && v <= 604800)
+                G.scan_interval_s = v;
         } else if (strcmp(p, "ports_expected") == 0) {
             copy_str(G.ports_expected_csv, sizeof(G.ports_expected_csv), val);
         }
@@ -784,9 +793,10 @@ static void ini_create_default(void)
         return;
     n = snprintf(body, sizeof(body),
                  "enabled=%d\nport=%d\nroots=%s\nconfig_paths=%s\n"
-                 "ports_expected=%s\nwatch=0\ngate=0\nauth=1\n",
+                 "ports_expected=%s\nwatch=0\ngate=0\nauth=1\n"
+                 "scan_interval=%d\n",
                  G.enabled, G.port_base, G.roots_csv, G.config_csv,
-                 G.ports_expected_csv);
+                 G.ports_expected_csv, G.scan_interval_s);
     if (n <= 0 || (size_t)n >= sizeof(body))
         return;
     if (write_file_atomic(path, body, (size_t)n, err, sizeof(err)) != 0)
@@ -3290,6 +3300,393 @@ static size_t gate_filter(guard_list *cur, const guard_list *base,
     return n;
 }
 
+/* ---- finding rules (v1.1 report layer) -------------------------------- */
+
+#define FIND_MAX_ITEMS      24
+#define FIND_BASELINE_OLD_S (30LL * 86400LL)
+
+typedef struct {
+    const char *id;
+    const char *category;     /* integrity | persistence | config | code | hygiene */
+    int         severity;     /* 0 info .. 4 critical */
+    const char *title_en, *title_ar;
+    const char *what_en,  *what_ar;
+    const char *why_en,   *why_ar;
+    const char *check_en, *check_ar;
+} finding_def;
+
+/* Rule order = output order = severity order (critical first). IDs are
+ * stable; docs/THREAT_MODEL.md maps each one to the threat it covers. */
+enum {
+    FR_KNOWN_BAD = 0, FR_NEW_ELF_AL, FR_CHG_ELF_AL, FR_GATE, FR_LOAD_LIST,
+    FR_NEW_SCRIPT_AL, FR_CHG_SCRIPT_AL, FR_OTHER_CONFIG, FR_ELF_RISK_NEW,
+    FR_ELF_RISK_CHG, FR_ELF_WX_NOIMP, FR_ELF_NET, FR_AL_REMOVED,
+    FR_CONFIG_REMOVED, FR_BASE_OLD, FR_MASQUERADE, FR_NO_BASELINE,
+    FR_COUNT
+};
+
+static const char *FIND_SEV_NAME[5] = {
+    "info", "low", "medium", "high", "critical"
+};
+
+static const finding_def FINDS[FR_COUNT] = {
+    {
+        "PG-001", "integrity", 4,
+        "Known-malicious or blacklisted file",
+        "ملف مصنّف خبيث أو محظور",
+        "A new or changed file matches the known-bad hash list or a known-bad filename pattern.",
+        "ملف جديد أو معدّل يطابق قائمة الهاشات الخبيثة أو نمط اسم محظور.",
+        "This is the strongest signal in the guard: the file is treated as a hostile payload. In an autoload path it can run with full console privileges at boot.",
+        "هذه أقوى إشارة عند الحارس: الملف يُعامل كـpayload معادٍ. وإذا كان في مسار autoload فقد يُشغَّل بصلاحيات كاملة عند الإقلاع.",
+        "Do not reboot with it in place. Quarantine it, review the hash, and trust it only if you are certain of its source.",
+        "لا تعِد التشغيل وهو موجود. احجره وراجع الهاش، ولا تثق به إلا إذا كنت متأكدًا من مصدره."
+    },
+    {
+        "PG-002", "persistence", 3,
+        "New unsigned ELF in an autoload path",
+        "ELF جديد غير موثوق في مسار autoload",
+        "A new ELF file appeared under an autoload/payload path and its hash is not in the known-good list.",
+        "ظهر ملف ELF جديد تحت مسار autoload/payloads وهاشه غير موجود في قائمة الثقة.",
+        "Payloads in these paths are started automatically by pldmgr/OnionHEN/ShadowMount with full privileges before you interact with the console. This is the usual persistence spot for a backdoor.",
+        "البايلودات في هذه المسارات يشغّلها pldmgr/OnionHEN/ShadowMount تلقائيًا بصلاحيات كاملة قبل أن تتفاعل مع الجهاز، وهذا هو المكان المعتاد للاستمرارية الخفية.",
+        "Confirm the file source. If unrecognized, quarantine it before rebooting and review the autoload audit. If it is yours, add its hash to trusted.",
+        "تأكد من مصدر الملف. إذا لم تعرفه فاحجره قبل إعادة التشغيل وراجع تدقيق الأوتولود. إذا كان لك فأضف هاشه للثقة."
+    },
+    {
+        "PG-003", "persistence", 3,
+        "Autoload ELF changed since baseline",
+        "ELF في مسار autoload تغيّر عن خط الأساس",
+        "An ELF under an autoload path no longer matches the baseline hash and is not known-good.",
+        "ملف ELF تحت مسار autoload لم يعد مطابقًا لبصمة خط الأساس وليس موثوقًا.",
+        "A replaced payload silently changes what runs at boot. Updates are legitimate, but switching an implant onto an existing trusted file is a common trick.",
+        "تبديل بايلود يغيّر ما يُشغَّل عند الإقلاع بصمت؛ التحديث مشروع، لكن زرع ملف خبيث مكان ملف معروف أسلوب شائع.",
+        "Compare with the previous hash, confirm the update came from the project you know (or from your own change), then trust it or quarantine it.",
+        "قارن الهاش السابق وتأكد أن التحديث من المصدر الذي تعرفه (أو من تعديلك)، ثم وثقه أو احجره."
+    },
+    {
+        "PG-004", "persistence", 3,
+        "Gate quarantined untrusted autoload file(s)",
+        "البوابة حجرت ملفات غير موثوقة في الأوتولود",
+        "The boot/fast gate moved new or changed unverified ELF/script files out of autoload paths into quarantine.",
+        "بوابة الإقلاع نقلت ملفات ELF/سكربت جديدة أو متغيرة غير موثوقة من مسارات autoload إلى الحجر.",
+        "Those files would have been run automatically at boot. The gate stopped them before execution, but something placed or altered them.",
+        "هذه الملفات كانت ستُشغَّل تلقائيًا عند الإقلاع؛ البوابة أوقفتها قبل التنفيذ، لكن أحدًا أنشأها أو عدّلها.",
+        "Open the quarantine list (reason: gate) and review names and hashes. Restore and trust only what you recognize; otherwise delete.",
+        "افتح قائمة الحجر (السبب: gate) وراجع الأسماء والهاشات. استعد ووثق فقط ما تعرفه، وإلا فاحذفه."
+    },
+    {
+        "PG-005", "config", 3,
+        "Autoload list changed",
+        "قائمة الأوتولود تغيّرت",
+        "The watched autoload.txt file differs from the baseline.",
+        "ملف autoload.txt المراقب يختلف عن خط الأساس.",
+        "This list decides which payloads execute at boot; an added, removed or reordered line is the simplest way to gain persistence or disable protection.",
+        "هذه القائمة تقرر أي بايلود يُشغَّل عند الإقلاع؛ إضافة أو حذف أو تغيير ترتيب سطر هي أبسط طريق للاستمرارية أو تعطيل الحماية.",
+        "Review the current list in the autoload audit and undo anything you did not add yourself.",
+        "راجع القائمة الحالية في تدقيق الأوتولود وألغِ أي تغيير لم تقم به."
+    },
+    {
+        "PG-006", "persistence", 2,
+        "New script in an autoload path",
+        "سكربت جديد في مسار autoload",
+        "A new .sh/.py/.js file appeared under an autoload/payload path and is not known-good.",
+        "ظهر ملف سكربت جديد بامتداد sh/py/js تحت مسار autoload/payloads وليس موثوقًا.",
+        "Scripts there may be executed by startup hooks and can download or launch anything.",
+        "السكربتات في هذه المسارات قد تنفذها خطوات الإقلاع وتستطيع تنزيل أو تشغيل أي شيء.",
+        "Read the script (it is text), confirm it belongs there, then trust or quarantine it.",
+        "اقرأ السكربت (فهو نص)، تأكد أنه من مصدرك، ثم وثقه أو احجره."
+    },
+    {
+        "PG-007", "persistence", 2,
+        "Autoload script changed",
+        "سكربت أوتولود تغيّر",
+        "A script under an autoload path changed relative to the baseline.",
+        "سكربت تحت مسار autoload تغيّر عن خط الأساس.",
+        "A one-line edit can redirect a download or add a payload somewhere else.",
+        "تعديل سطر واحد يكفي لتحويل رابط تنزيل أو إضافة بايلود.",
+        "Compare the content with the previous version and trust it only after review.",
+        "قارن المحتوى بالنسخة السابقة ولا تثق به قبل المراجعة."
+    },
+    {
+        "PG-008", "config", 2,
+        "Watched config changed",
+        "ملف إعدادات مراقب تغيّر",
+        "A watched config file (network/plugin/daemon settings) differs from the baseline.",
+        "ملف إعدادات مراقب (شبكة/إضافات/خدمات) يختلف عن خط الأساس.",
+        "Configs can enable listeners or change DNS, FTP or daemon behaviour. Often legitimate, sometimes tampering.",
+        "الإعدادات تقدر تفتح منافذ أو تغيّر DNS أو FTP أو سلوك الخدمات؛ غالبًا تعديل مشروع وأحيانًا عبث.",
+        "Confirm you changed it (or the app did). Re-baseline after an intended edit.",
+        "تأكد أنك عدّلته (أو التطبيق). أعد خط الأساس بعد أي تعديل مقصود."
+    },
+    {
+        "PG-009", "code", 2,
+        "New ELF with elevated static risk evidence",
+        "ELF جديد بمؤشرات خطورة ثابتة مرتفعة",
+        "A new ELF outside autoload paths scores 4 or more on the static evidence scale: packed, W^X, high entropy, suspicious imports or strings.",
+        "ELF جديد خارج مسار autoload درجة أدلته الثابتة 4 أو أكثر: تغليف، W^X، إنتروبيا عالية، أو استيرادات/نصوص مريبة.",
+        "High static evidence does not prove malware, but packed or self-modifying binaries are the usual shape of an implant and deserve manual review.",
+        "الأدلة الثابتة لا تثبت الخبث، لكن الملفات المغلّفة أو ذات المقاطع القابلة للتنفيذ والتعديل هي الشكل المعتاد للزرائع وتستحق المراجعة اليدوية.",
+        "Open its ELF details (score, W^X, sections, strings), confirm the source, and trust it if it is a tool you installed.",
+        "افتح تفاصيله (الدرجة، W^X، المقاطع، النصوص) وتأكد من المصدر؛ وثقه إذا كانت أداة نصبتها أنت."
+    },
+    {
+        "PG-010", "code", 2,
+        "Changed ELF with elevated static risk evidence",
+        "ELF تغيّر وعليه مؤشرات خطورة ثابتة مرتفعة",
+        "An ELF outside autoload paths changed and scores 4 or more on the static evidence scale.",
+        "ELF خارج مسار autoload تغيّر ودرجة أدلته الثابتة 4 أو أكثر.",
+        "A changed binary with packed or W^X traits can hide new code inside a familiar file.",
+        "ملف ثنائي تغيّر وعليه سمات تغليف أو W^X قد يخفي كودًا جديدًا داخل ملف مألوف.",
+        "Compare the old and new hashes, confirm the update source, then trust it or quarantine it.",
+        "قارن الهاش القديم بالجديد وتأكد من مصدر التحديث، ثم وثقه أو احجره."
+    },
+    {
+        "PG-011", "code", 2,
+        "Packed ELF: W^X segment without imports",
+        "ELF مغلّف: مقطع قابل للكتابة والتنفيذ بلا استيرادات",
+        "An ELF has a writable+executable PT_LOAD segment and no dynamic imports, a typical layout of packed or self-unpacking code.",
+        "ملف ELF فيه مقطع PT_LOAD قابل للكتابة والتنفيذ وبلا استيرادات ديناميكية، وهو الشكل المعتاد لكود مغلّف يفك نفسه.",
+        "Normal homebrew links against system libraries and does not need writable+executable memory at the same time; this pattern hides the real code.",
+        "الهومبري العادي يرتبط بمكتبات النظام ولا يحتاج ذاكرة قابلة للكتابة والتنفيذ معًا؛ هذا النمط يخفي الكود الحقيقي.",
+        "Treat it as suspicious unless you know it is a packed tool. Inspect strings and verify the source.",
+        "تعامل معه بحذر إلا إذا كنت تعرف أنه أداة مغلّفة. افحص النصوص وتأكد من المصدر."
+    },
+    {
+        "PG-012", "code", 2,
+        "ELF references network or download strings",
+        "ELF يحتوي نصوص شبكة أو تنزيل",
+        "Strings inside an ELF hit network/download tokens (URLs, sockets, download APIs).",
+        "نصوص داخل ELF طابقت كلمات شبكة/تنزيل (روابط، sockets، واجهات تنزيل).",
+        "Network capability is not bad by itself, but in a new or changed binary it means it can fetch or exfiltrate data.",
+        "قدرة الشبكة ليست شرًا بذاتها، لكن وجودها في ملف جديد أو معدّل تعني قدرته على جلب أو تسريب البيانات.",
+        "Check whether you expect this binary to use the network and confirm its source.",
+        "تأكد إن كنت تتوقع من هذا الملف استخدام الشبكة، وتحقق من مصدره."
+    },
+    {
+        "PG-013", "integrity", 1,
+        "Autoload payload removed",
+        "بايلود أُزيل من مسار autoload",
+        "A file that was in an autoload path at baseline is gone now.",
+        "ملف كان في مسار autoload وقت خط الأساس اختفى الآن.",
+        "Usually an uninstall or cleanup, but removing a protection payload or replacing it under another name can be part of tampering.",
+        "عادةً إزالة أو تنظيف، لكن إزالة بايلود حماية أو استبداله باسم آخر قد يكون عبثًا.",
+        "Confirm you removed it; if not, check the autoload list and recent changes.",
+        "تأكد أنك أزلته؛ إن لم يكن منك فراجع قائمة الأوتولود والتغييرات الأخيرة."
+    },
+    {
+        "PG-014", "config", 1,
+        "Watched config file missing",
+        "ملف إعدادات مراقب مفقود",
+        "A watched config file existed at baseline and is missing now.",
+        "ملف إعدادات كان موجودًا وقت خط الأساس ومفقود الآن.",
+        "Deleting a config resets a safety-related service to defaults or disables it.",
+        "حذف الإعداد يعيد خدمة مرتبطة بالأمان إلى الافتراضي أو يعطّلها.",
+        "Check whether the related app or service was uninstalled or reset intentionally.",
+        "تحقق هل أُزيل التطبيق أو الخدمة المرتبطة أو أُعيد ضبطها بقصد."
+    },
+    {
+        "PG-015", "hygiene", 1,
+        "Baseline is older than 30 days",
+        "خط الأساس أقدم من 30 يومًا",
+        "The last trusted baseline snapshot was taken more than 30 days ago.",
+        "آخر لقطة أساس موثوقة أُخذت قبل أكثر من 30 يومًا.",
+        "Detection only compares against the baseline; an old baseline lets slow tampering blend in and no longer reflects the current install.",
+        "الكشف يقارن بخط الأساس فقط؛ قدم اللقطة يخلي العبث البطيء يندس ولا تعكس التثبيت الحالي.",
+        "Scan, review the result, then set a new baseline.",
+        "افحص وراجع النتيجة ثم ثبّت خط أساس جديدًا."
+    },
+    {
+        "PG-016", "code", 1,
+        "ELF extension without ELF content",
+        "امتداد ELF بمحتوى ليس ELF",
+        "A file with a .elf/.bin extension does not start with the ELF magic.",
+        "ملف بامتداد elf/bin لا يبدأ ببصمة ELF.",
+        "Renamed data is often harmless, but attackers rename scripts or archives to look like payloads or hide what a file really is.",
+        "إعادة التسمية غالبًا غير ضارة، لكن المهاجمين يسمّون سكربتات أو أرشيفات كأنها بايلودات لإخفاء حقيقتها.",
+        "Inspect the first bytes (file type) and confirm the source.",
+        "افحص أول البايتات (نوع الملف) وتأكد من المصدر."
+    },
+    {
+        "PG-017", "hygiene", 0,
+        "No baseline set yet",
+        "لا يوجد خط أساس بعد",
+        "The guard has no trusted snapshot to compare against; this scan treats every file as new.",
+        "لا توجد لدى الحارس لقطة موثوقة للمقارنة؛ هذا الفحص يعتبر كل ملف جديدًا.",
+        "Without a baseline there is no tamper detection, and every file lands in the added list.",
+        "بدون خط أساس لا يوجد كشف عبث، وكل الملفات تظهر كجديدة.",
+        "Review the scan, then set a baseline to snapshot the current state.",
+        "راجع الفحص ثم اضغط تعيين لقطة أساس لأخذ بصمة الوضع الحالي."
+    }
+};
+
+static int is_autoload_list_path(const char *path)
+{
+    const char *b = strrchr(path ? path : "", '/');
+
+    b = b ? b + 1 : (path ? path : "");
+    return strcasecmp(b, "autoload.txt") == 0;
+}
+
+/* Per-entry predicate for one rule. List membership supplies the change. */
+static int finding_match(int rule, const ref_entry *e)
+{
+    int               fl = e->flags;
+    const guard_file *f = e->f;
+    int               added = e->change && strcmp(e->change, "added") == 0;
+    int               chg = e->change && strcmp(e->change, "changed") == 0;
+    int               rem = e->change && strcmp(e->change, "removed") == 0;
+    const char       *path = f && f->path ? f->path : "";
+
+    switch (rule) {
+    case FR_KNOWN_BAD:
+        return (added || chg) && (fl & GF_KNOWN_BAD);
+    case FR_NEW_ELF_AL:
+        return added && (fl & GF_ELF) && (fl & GF_AUTOLOAD) &&
+               !(fl & GF_KNOWN_GOOD);
+    case FR_CHG_ELF_AL:
+        return chg && (fl & GF_ELF) && (fl & GF_AUTOLOAD) &&
+               !(fl & GF_KNOWN_GOOD);
+    case FR_NEW_SCRIPT_AL:
+        return added && (fl & GF_SCRIPT) && (fl & GF_AUTOLOAD) &&
+               !(fl & GF_KNOWN_GOOD);
+    case FR_CHG_SCRIPT_AL:
+        return chg && (fl & GF_SCRIPT) && (fl & GF_AUTOLOAD) &&
+               !(fl & GF_KNOWN_GOOD);
+    case FR_LOAD_LIST:
+        return chg && (fl & GF_CONFIG) && is_autoload_list_path(path);
+    case FR_OTHER_CONFIG:
+        return chg && (fl & GF_CONFIG) && !is_autoload_list_path(path);
+    case FR_ELF_RISK_NEW:
+        return added && (fl & GF_ELF) && !(fl & GF_AUTOLOAD) &&
+               !(fl & GF_KNOWN_GOOD) && (fl & GF_ELF_RISK) && f->ei;
+    case FR_ELF_RISK_CHG:
+        return chg && (fl & GF_ELF) && !(fl & GF_AUTOLOAD) &&
+               !(fl & GF_KNOWN_GOOD) && (fl & GF_ELF_RISK) && f->ei;
+    case FR_ELF_WX_NOIMP:
+        return (added || chg) && (fl & GF_ELF) && !(fl & GF_AUTOLOAD) &&
+               !(fl & GF_KNOWN_GOOD) && f->ei && f->ei->wx &&
+               f->ei->imports == 0;
+    case FR_ELF_NET:
+        return (added || chg) && (fl & GF_ELF) && !(fl & GF_AUTOLOAD) &&
+               !(fl & GF_KNOWN_GOOD) && f->ei &&
+               (f->ei->cats & GUARD_ELF_CAT_NET);
+    case FR_AL_REMOVED:
+        return rem && (fl & GF_AUTOLOAD) && (fl & (GF_ELF | GF_SCRIPT));
+    case FR_CONFIG_REMOVED:
+        return rem && (fl & GF_CONFIG);
+    case FR_MASQUERADE:
+        return (added || chg) && !f->elf &&
+               (has_ext(path, "elf") || has_ext(path, "bin")) &&
+               !(fl & GF_KNOWN_GOOD);
+    default:
+        return 0;
+    }
+}
+
+/* Append `"findings":[...]` plus `"findings_summary":{...}` to a report. */
+static void emit_findings_json(jbuf *out, const rlist *add, const rlist *chg,
+                               const rlist *rem, const gate_item *gated,
+                               size_t ngated, int has_base, int64_t base_epoch,
+                               int64_t now_epoch)
+{
+    int sevcount[5] = {0, 0, 0, 0, 0};
+    int total = 0, first = 1, rule;
+
+    jb_puts(out, ",\"findings\":[");
+    for (rule = 0; rule < FR_COUNT; rule++) {
+        const finding_def *d = &FINDS[rule];
+        const ref_entry   *hits[FIND_MAX_ITEMS];
+        int                hit_n = 0, item_n = 0, i;
+
+        memset(hits, 0, sizeof(hits));
+        if (rule == FR_NO_BASELINE) {
+            if (has_base)
+                continue;
+            hit_n = 1;
+        } else if (rule == FR_BASE_OLD) {
+            if (!has_base || base_epoch <= 0 ||
+                now_epoch - base_epoch <= FIND_BASELINE_OLD_S)
+                continue;
+            hit_n = 1;
+        } else if (rule == FR_GATE) {
+            if (ngated == 0)
+                continue;
+            hit_n = (int)ngated;
+        } else {
+            const rlist *lists[3] = {add, chg, rem};
+            size_t       k;
+
+            if (!has_base)
+                continue;
+            for (i = 0; i < 3; i++) {
+                for (k = 0; k < lists[i]->n; k++) {
+                    if (!finding_match(rule, &lists[i]->v[k]))
+                        continue;
+                    hit_n++;
+                    if (item_n < FIND_MAX_ITEMS)
+                        hits[item_n++] = &lists[i]->v[k];
+                }
+            }
+            if (hit_n == 0)
+                continue;
+        }
+
+        if (!first)
+            jb_putc(out, ',');
+        first = 0;
+        sevcount[d->severity]++;
+        total++;
+
+        jb_puts(out, "{\"id\":");
+        jb_str(out, d->id);
+        jb_puts(out, ",\"severity\":");
+        jb_str(out, FIND_SEV_NAME[d->severity]);
+        jb_printf(out, ",\"rank\":%d,\"category\":", d->severity);
+        jb_str(out, d->category);
+        jb_puts(out, ",\"title\":{\"en\":");
+        jb_str(out, d->title_en);
+        jb_puts(out, ",\"ar\":");
+        jb_str(out, d->title_ar);
+        jb_puts(out, "},\"what\":{\"en\":");
+        jb_str(out, d->what_en);
+        jb_puts(out, ",\"ar\":");
+        jb_str(out, d->what_ar);
+        jb_puts(out, "},\"why\":{\"en\":");
+        jb_str(out, d->why_en);
+        jb_puts(out, ",\"ar\":");
+        jb_str(out, d->why_ar);
+        jb_puts(out, "},\"check\":{\"en\":");
+        jb_str(out, d->check_en);
+        jb_puts(out, ",\"ar\":");
+        jb_str(out, d->check_ar);
+        jb_printf(out, "},\"count\":%d,\"items\":[", hit_n);
+
+        if (rule == FR_GATE) {
+            size_t gi, lim = ngated < FIND_MAX_ITEMS ? ngated : FIND_MAX_ITEMS;
+
+            for (gi = 0; gi < lim; gi++) {
+                if (gi)
+                    jb_putc(out, ',');
+                jb_puts(out, "{\"path\":");
+                jb_str(out, gated[gi].path);
+                jb_puts(out, ",\"sha256\":");
+                jb_str(out, gated[gi].sha);
+                jb_puts(out, ",\"change\":\"gated\",\"qid\":");
+                jb_str(out, gated[gi].id);
+                jb_putc(out, '}');
+            }
+        } else {
+            for (i = 0; i < item_n; i++)
+                emit_entry(out, hits[i]);
+        }
+        jb_puts(out, "]}");
+    }
+    jb_printf(out, "],\"findings_summary\":{\"critical\":%d,\"high\":%d,"
+                   "\"medium\":%d,\"low\":%d,\"info\":%d,\"total\":%d}",
+              sevcount[4], sevcount[3], sevcount[2], sevcount[1],
+              sevcount[0], total);
+}
+
 /* Build report JSON from a finished scan. Caller owns *out (jb_free). */
 static void build_report(const guard_list *cur, const guard_list *base,
                          int has_base, const char *base_time,
@@ -3416,6 +3813,8 @@ static void build_report(const guard_list *cur, const guard_list *base,
     emit_list(out, "added", &add, GUARD_REPORT_LIST_MAX);
     emit_list(out, "changed", &chg, GUARD_REPORT_LIST_MAX);
     emit_list(out, "removed", &rem, GUARD_REPORT_LIST_MAX);
+    emit_findings_json(out, &add, &chg, &rem, gated, ngated, has_base,
+                       base_epoch, now_epoch);
     jb_puts(out, "}\n");
 
     if (counts_out) {
@@ -3555,7 +3954,8 @@ static void *scan_thread(void *arg)
         copy_str(G.alert_kind, sizeof(G.alert_kind), "gate");
         G.alert_count = (int64_t)ngated;
     } else if (wr == 0 &&
-               (strcmp(origin, "watch") == 0 || strcmp(origin, "boot") == 0) &&
+               (strcmp(origin, "watch") == 0 || strcmp(origin, "boot") == 0 ||
+                strcmp(origin, "sched") == 0) &&
                (counts[3] > 0 || counts[0] > 0 || counts[1] > 0 ||
                 counts[2] > 0)) {
         G.alert_seq++;
@@ -3709,6 +4109,7 @@ int guard_init(const guard_options *opt)
     G.watch_enabled = 0;
     G.watch_interval_s = 60;
     G.gate_enabled = 0;
+    G.scan_interval_s = 0;
     copy_str(G.bind, sizeof(G.bind), "0.0.0.0");
     copy_str(G.roots_csv, sizeof(G.roots_csv), DEFAULT_ROOTS);
     copy_str(G.config_csv, sizeof(G.config_csv), DEFAULT_CONFIG_PATHS);
@@ -3740,6 +4141,8 @@ int guard_init(const guard_options *opt)
 
     snprintf(ini_path, sizeof(ini_path), "%s/guard.ini", G.data_dir);
     ini_load(ini_path);
+    if (G.scan_interval_s > 0)
+        G.sched_next_ms = mono_ms() + (int64_t)G.scan_interval_s * 1000;
 
     /* Port: arg > GUARD_PORT > guard.ini > 5920. */
     if (opt && opt->port > 0) {
@@ -3922,6 +4325,10 @@ int guard_status_json(jbuf *b)
               (unsigned long long)G.watch_triggers);
     jb_printf(b, ",\"gate\":{\"enabled\":%s}",
               G.gate_enabled ? "true" : "false");
+    jb_printf(b, ",\"schedule\":{\"interval_s\":%d,\"last_epoch\":%lld,"
+                 "\"runs\":%llu}",
+              G.scan_interval_s, (long long)G.sched_last_epoch,
+              (unsigned long long)G.sched_runs);
     jb_puts(b, ",\"alert\":{\"seq\":");
     jb_printf(b, "%llu,\"epoch\":%lld,\"kind\":",
               (unsigned long long)G.alert_seq, (long long)G.alert_epoch);
@@ -4228,6 +4635,64 @@ void guard_watch_tick(void)
     }
     pthread_mutex_unlock(&MU);
     glist_free(&meta);
+}
+
+/* ---- scheduled scans -------------------------------------------------- */
+
+void guard_schedule_tick(void)
+{
+    char err[128] = "";
+    int  rc = -1;
+
+    pthread_mutex_lock(&MU);
+    if (G.scan_interval_s <= 0 || !G.enabled || !G.has_baseline ||
+        G.scanning) {
+        pthread_mutex_unlock(&MU);
+        return;
+    }
+    if (G.sched_next_ms <= 0) {
+        G.sched_next_ms = mono_ms() + (int64_t)G.scan_interval_s * 1000;
+        pthread_mutex_unlock(&MU);
+        return;
+    }
+    if (mono_ms() < G.sched_next_ms) {
+        pthread_mutex_unlock(&MU);
+        return;
+    }
+    rc = start_scan_locked("sched", err, sizeof(err));
+    G.sched_next_ms = mono_ms() + (int64_t)G.scan_interval_s * 1000;
+    if (rc == 0) {
+        G.sched_last_epoch = (int64_t)time(NULL);
+        G.sched_runs++;
+    }
+    pthread_mutex_unlock(&MU);
+    if (rc == 0)
+        printf("ps5-guard: scheduled scan started\n");
+    else
+        guard_log("sched: scan not started: %s", err);
+}
+
+int guard_set_schedule(int interval_s, char *err, size_t errsz)
+{
+    char val[24];
+    int  rc;
+
+    if (interval_s < 0 || interval_s > 604800) {
+        set_err(err, errsz, "interval out of range (0..604800)");
+        return -1;
+    }
+    snprintf(val, sizeof(val), "%d", interval_s);
+    pthread_mutex_lock(&MU);
+    rc = ini_set_key("scan_interval", val, err, errsz);
+    if (rc == 0) {
+        G.scan_interval_s = interval_s;
+        G.sched_next_ms = interval_s > 0
+            ? mono_ms() + (int64_t)interval_s * 1000 : 0;
+    }
+    pthread_mutex_unlock(&MU);
+    if (rc == 0)
+        printf("ps5-guard: scan_interval=%d\n", interval_s);
+    return rc;
 }
 
 /* ---- watch / gate toggles --------------------------------------------- */

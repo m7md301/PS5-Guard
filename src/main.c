@@ -93,6 +93,35 @@ static int parse_enabled_body(const char *body, int *out)
     return -1;
 }
 
+/* Tolerant {"key": <integer>} extractor. Returns 0 on success. */
+static int parse_int_body(const char *body, const char *key, int *out)
+{
+    char        pat[80];
+    const char *p;
+    char       *end = NULL;
+    long        v;
+
+    if (!body || !out)
+        return -1;
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    p = strstr(body, pat);
+    if (!p)
+        return -1;
+    p += strlen(pat);
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')
+        p++;
+    if (*p != ':')
+        return -1;
+    p++;
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')
+        p++;
+    v = strtol(p, &end, 10);
+    if (end == p || v < -2147483647L || v > 2147483647L)
+        return -1;
+    *out = (int)v;
+    return 0;
+}
+
 /* Tolerant {"key":"string"} extractor (handles \" \\ \/ \n \r \t). */
 static int json_get_string(const char *body, const char *key, char *out,
                            size_t outsz)
@@ -655,6 +684,37 @@ static void handle_toggle(int fd, const http_req *req, int is_gate)
     jb_free(&b);
 }
 
+static void handle_schedule(int fd, const http_req *req)
+{
+    int  interval = -1;
+    char err[256] = "";
+    jbuf b;
+
+    if (parse_int_body(req->body, "interval_s", &interval) != 0) {
+        http_send_error(fd, 400,
+                        "invalid JSON body, expected {\"interval_s\":N}");
+        return;
+    }
+    if (interval < 0 || interval > 604800) {
+        http_send_error(fd, 400, "interval out of range (0..604800)");
+        return;
+    }
+    if (guard_set_schedule(interval, err, sizeof(err)) != 0) {
+        http_send_error(fd, 500,
+                        err[0] ? err : "failed to persist guard.ini");
+        return;
+    }
+    jb_init(&b);
+    jb_printf(&b, "{\"ok\":true,\"interval_s\":%d}", interval);
+    if (b.oom) {
+        jb_free(&b);
+        http_send_error(fd, 500, "out of memory");
+        return;
+    }
+    http_send_json(fd, 200, b.data, b.len);
+    jb_free(&b);
+}
+
 /* ---- request dispatch -------------------------------------------------- */
 
 static int is_get_or_head(const http_req *r)
@@ -822,6 +882,12 @@ static void handle_client(int fd)
             return;
         }
         handle_toggle(fd, &req, 1);
+    } else if (strcmp(req.path, "/api/schedule") == 0) {
+        if (strcmp(req.method, "POST") != 0) {
+            http_send_error(fd, 405, "use POST");
+            return;
+        }
+        handle_schedule(fd, &req);
     } else {
         http_send_error(fd, 404, "unknown endpoint");
     }
@@ -864,6 +930,7 @@ static void *watch_thread(void *arg)
         struct timespec ts = {1, 0};
 
         guard_watch_tick();
+        guard_schedule_tick();
         nanosleep(&ts, NULL);
     }
     return NULL;
