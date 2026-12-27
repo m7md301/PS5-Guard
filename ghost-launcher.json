@@ -1,0 +1,19 @@
+{
+  "name": "PS5 Guard",
+  "short": "Tamper and diff scanner for jailbroken PS5 homebrew",
+  "about": "Read-only guard for a modified PS5: snapshots the homebrew folders and watch-listed config files as a baseline, diffs every scan, flags new, changed and removed files, explains why a file is risky and can quarantine it reversibly. Bilingual Arabic/English web UI. ELF payload: send ps5-guard.elf to the payload loader on port 9021; the UI is on the port from guard.ini (5920 by default, walking 5921-5929). Tested on firmware 13.60 with Y2JB / OnionHEN / etaHEN and ShadowMount+.",
+  "section": "payloads",
+  "kind": "payload",
+  "asset": "ps5-guard.elf",
+  "highlights": [
+    "Baseline, diff and risk explanation for every file",
+    "Reversible quarantine",
+    "Arabic and English web UI, Gotham or Clean theme",
+    "Writes only inside /data/ps5guard"
+  ],
+  "icon": "docs/logo.png",
+  "screenshots": [
+    "docs/screenshots/en-desktop-1280x900.png",
+    "docs/screenshots/ar-mobile-390x844.png"
+  ]
+}
