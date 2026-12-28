@@ -3676,8 +3676,11 @@ static void emit_findings_json(jbuf *out, const rlist *add, const rlist *chg,
                 jb_putc(out, '}');
             }
         } else {
-            for (i = 0; i < item_n; i++)
+            for (i = 0; i < item_n; i++) {
+                if (i)
+                    jb_putc(out, ',');
                 emit_entry(out, hits[i]);
+            }
         }
         jb_puts(out, "]}");
     }

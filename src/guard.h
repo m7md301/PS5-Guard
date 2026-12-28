@@ -11,7 +11,7 @@
 
 #include "json.h"
 
-#define GUARD_VERSION "1.1.4"
+#define GUARD_VERSION "1.1.5"
 #define GUARD_MAX_PATH 1024
 
 typedef struct {
