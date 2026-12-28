@@ -200,8 +200,8 @@ def ember_labels(cfg, selected):
             pr = probs.get(os.path.basename(local))
             if pr is None:
                 continue
-            label = "طبيعي" if pr < 0.30 else ("مشبوه" if pr < 0.70 else "خبيث")
-            out.append("🧠 EMBER: %s → %.4f (%s)" % (p, pr, label))
+            label = "طبيعي" if pr < 0.30 else ("مشبوه" if pr < 0.90 else "خبيث")
+            out.append("👁️ Brother Eye: %s → %.4f (%s)" % (p, pr, label))
         return out
     finally:
         for local, _ in files:

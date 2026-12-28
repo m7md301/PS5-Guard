@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/logo.png" width="120" alt="PS5 Guard logo"></p>
 
-# PS5 Guard — v1.1.5 “Watchtower”
+# PS5 Guard — v1.1.6 “Watchtower”
 
 An intruder & tamper detector for modified PS5 consoles (FW 13.60, Y2JB, OnionHEN /
 etaHEN, ShadowMount+). It snapshots the homebrew folders and watch-listed config
@@ -25,6 +25,12 @@ bilingual Arabic/English web UI with a Gotham City theme. Full plan in `PLAN.md`
 - **Security docs:** [`SECURITY.md`](SECURITY.md) (reporting, posture, release
   integrity) and [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) (assets, adversaries,
   full detection catalog PG-001..PG-017, residual risks).
+
+## New in v1.1.6 (2026-12-28)
+
+The Gotham police bulletin grew to **44 jokes per language** (was 40): four new ones
+introduce **Brother Eye** — the satellite that watches files instead of superheroes.
+No scanner behaviour changed (v1.1.5's JSON fix is included).
 
 ## New in v1.1.5 (2026-12-28)
 

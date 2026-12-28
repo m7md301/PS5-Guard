@@ -1,6 +1,6 @@
 # PS5 Guard — Threat Model & Detection Catalog
 
-Version 1.1.5 · 2026-12-28 · companion to [`SECURITY.md`](../SECURITY.md)
+Version 1.1.6 · 2026-12-28 · companion to [`SECURITY.md`](../SECURITY.md)
 
 ## 1. What PS5 Guard is
 
