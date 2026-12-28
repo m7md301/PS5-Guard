@@ -20,6 +20,7 @@ Config (JSON, chmod 0600), default /home/admin/.openclaw/guard-relay.json:
     "state": "/home/admin/.openclaw/guard-relay-state.json",   (optional)
     "down_after": 3,                                          (optional)
     "severities": ["critical", "high"]                        (optional)
+    "triage": {"enabled": true, "model": "deepseek-v4.1-flash"}   (optional AI triage)
   }
 
 Usage:
@@ -108,6 +109,112 @@ def describe_finding(f, want_ar=True):
                                  name, f.get("count", 0))
 
 
+EMBER_DEFAULTS = {
+    "enabled": False,
+    "python": "/home/admin/.cache/ps5-guard-ai/venv/bin/python",
+    "script": "/home/admin/.openclaw/workspace/projects/ps5-guard/ai/ember_classify.py",
+    "wfm": "http://100.67.205.82:8888",
+    "max_files": 4,
+    "max_bytes": 48 * 1024 * 1024,
+    "timeout": 120,
+}
+
+
+def _ember_cfg(cfg):
+    e = cfg.get("ember")
+    if not e:
+        return None
+    out = dict(EMBER_DEFAULTS)
+    if isinstance(e, dict):
+        out.update(e)
+    if not out.get("enabled"):
+        return None
+    return out
+
+
+def _wfm_download(wfm, path, timeout=60):
+    import urllib.parse
+    body = urllib.parse.urlencode({"paths": path}).encode()
+    req = urllib.request.Request(wfm.rstrip("/") + "/api/download/prepare", data=body,
+                                 headers={"Content-Type": "application/x-www-form-urlencoded"})
+    prep = json.loads(urllib.request.urlopen(req, timeout=timeout).read())
+    tid = prep.get("task_id")
+    if not tid:
+        return None
+    return urllib.request.urlopen(wfm.rstrip("/") + "/api/download?id=" + str(tid), timeout=timeout).read()
+
+
+def ember_labels(cfg, selected):
+    """Classify the ELF items of new findings with the EMBER2024 ELF model.
+
+    Runs only when new high findings appear; the model is loaded in a short-lived
+    subprocess and the image never leaves this host. Returns alert lines."""
+    import hashlib
+    import subprocess
+    import tempfile
+    e = _ember_cfg(cfg)
+    if not e or not selected:
+        return []
+    want = []
+    for f in selected[:6]:
+        for it in (f.get("items") or [])[:4]:
+            p = it.get("path") or ""
+            if p.lower().endswith((".elf", ".bin")) and p not in [x[0] for x in want]:
+                want.append((p, it.get("sha256") or ""))
+                if len(want) >= int(e.get("max_files", 4)):
+                    break
+        if len(want) >= int(e.get("max_files", 4)):
+            break
+    if not want:
+        return []
+    files = []
+    tmpdir = tempfile.mkdtemp(prefix="ember-")
+    try:
+        for p, sha in want:
+            try:
+                data = _wfm_download(e["wfm"], p, timeout=60)
+            except Exception:  # noqa: BLE001
+                continue
+            if not data or len(data) > int(e.get("max_bytes", 48 * 1024 * 1024)):
+                continue
+            if sha and hashlib.sha256(data).hexdigest() != sha:
+                continue
+            local = os.path.join(tmpdir, "f%d.elf" % len(files))
+            with open(local, "wb") as fh:
+                fh.write(data)
+            files.append((local, p))
+        if not files:
+            return []
+        proc = subprocess.run(
+            [e["python"], e["script"]] + [x[0] for x in files],
+            capture_output=True, text=True, timeout=int(e.get("timeout", 120)))
+        out = []
+        probs = {}
+        for ln in (proc.stdout or "").splitlines():
+            try:
+                d = json.loads(ln)
+                probs[d["file"]] = float(d["p"])
+            except (ValueError, KeyError):
+                continue
+        for local, p in files:
+            pr = probs.get(os.path.basename(local))
+            if pr is None:
+                continue
+            label = "طبيعي" if pr < 0.30 else ("مشبوه" if pr < 0.70 else "خبيث")
+            out.append("🧠 EMBER: %s → %.4f (%s)" % (p, pr, label))
+        return out
+    finally:
+        for local, _ in files:
+            try:
+                os.remove(local)
+            except OSError:
+                pass
+        try:
+            os.rmdir(tmpdir)
+        except OSError:
+            pass
+
+
 def run(cfg, state):
     alerts = []
     now = int(time.time())
@@ -167,14 +274,22 @@ def run(cfg, state):
                     by_id = {("%s:%s:%s" % (f.get("id"), f.get("severity"),
                                             int(f.get("count", 0)))): f
                              for f in findings or []}
+                    selected = []
                     for key in sig[:6]:
                         if key in by_id:
-                            lines.append("• " + describe_finding(by_id[key]))
+                            f = by_id[key]
+                            selected.append(f)
+                            lines.append("• " + describe_finding(f))
+                            for it in (f.get("items") or [])[:3]:
+                                p = it.get("path") or it.get("name")
+                                if p:
+                                    lines.append("   ↳ " + p)
                     extra = len(sig) - 6
                     if extra > 0:
                         lines.append("• … و%d نتيجة أخرى" % extra)
-                    alerts.append("ALERT: 🔔 PS5 Guard: نتائج عالية/حرجة جديدة:\n" +
-                                  "\n".join(lines))
+                    lines.extend(ember_labels(cfg, selected))
+                    body = "\n".join(x for x in lines if x)
+                    alerts.append("ALERT: 🔔 PS5 Guard: نتائج عالية/حرجة جديدة:\n" + body)
                 else:
                     alerts.append("ALERT: ✅ PS5 Guard: ما عادت فيه نتائج عالية/حرجة.")
                 state["sig"] = sig
