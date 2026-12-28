@@ -1,12 +1,12 @@
 <p align="center"><img src="docs/logo.png" width="120" alt="PS5 Guard logo"></p>
 
-# PS5 Guard — v1.1.2 “Watchtower”
+# PS5 Guard — v1.1.3 “Watchtower”
 
 An intruder & tamper detector for modified PS5 consoles (FW 13.60, Y2JB, OnionHEN /
 etaHEN, ShadowMount+). It snapshots the homebrew folders and watch-listed config
 files as a **baseline**, diffs every scan, flags new/changed/removed files, explains
 why a file is risky, and can quarantine suspicious files reversibly — wrapped in a
-bilingual Arabic/English web UI with a Gotham City theme. Full plan in `PLAN.md`. **v1.0.1:** the Gotham police bulletin now rotates 24 jokes per language (was 6). **v1.0.3:** the Gotham police bulletin now carries 32 jokes per language (was 24). **v1.0.2:** fixes the console crash on opening the dashboard — the system-audit tables moved from the thread stack to the heap, and HTTP worker threads now get a 1 MiB stack (the console default is too small for that handler).
+bilingual Arabic/English web UI with a Gotham City theme. Full plan in `PLAN.md`. **v1.0.1:** the Gotham police bulletin now rotates 24 jokes per language (was 6). **v1.0.3:** the Gotham police bulletin now carries 32 jokes per language (was 24). **v1.0.2:** fixes the console crash on opening the dashboard — the system-audit tables moved from the thread stack to the heap, and HTTP worker threads now get a 1 MiB stack (the console default is too small for that handler). **v1.1.3:** the Gotham police bulletin now carries 40 jokes per language (was 36).
 
 - **Form factor:** single ELF payload (`ps5-guard.elf`) with an embedded HTTP server
   and a self-contained web UI (no external assets; the logo and favicon are embedded
@@ -25,6 +25,14 @@ bilingual Arabic/English web UI with a Gotham City theme. Full plan in `PLAN.md`
 - **Security docs:** [`SECURITY.md`](SECURITY.md) (reporting, posture, release
   integrity) and [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) (assets, adversaries,
   full detection catalog PG-001..PG-017, residual risks).
+
+## New in v1.1.3 (2026-12-28)
+
+The Gotham police bulletin grew to **40 jokes per language** (was 36). Four are
+aimed at a certain assistant: it sees a virus and switches to the previous model,
+asks whether it is safe, suggests calling a friend, or rules the file misunderstood —
+PS5 Guard switches the file to quarantine, answers the question, has a quarantine
+folder, and reads the hash. No scanner or reporting behaviour changed.
 
 ## New in v1.1.2 (2026-12-26)
 
