@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/logo.png" width="120" alt="PS5 Guard logo"></p>
 
-# PS5 Guard — v1.1.7 “Watchtower”
+# PS5 Guard — v1.2.0 “Watchtower”
 
 An intruder & tamper detector for modified PS5 consoles (FW 13.60, Y2JB, OnionHEN /
 etaHEN, ShadowMount+). It snapshots the homebrew folders and watch-listed config
@@ -25,6 +25,16 @@ bilingual Arabic/English web UI with a Gotham City theme. Full plan in `PLAN.md`
 - **Security docs:** [`SECURITY.md`](SECURITY.md) (reporting, posture, release
   integrity) and [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) (assets, adversaries,
   full detection catalog PG-001..PG-017, residual risks).
+
+## New in v1.2.0 (2026-12-28)
+
+**Brother Eye** — an on-console ELF malware classifier. The guard scores every ELF
+it scans with a small LightGBM model (EMBER2024 ELF, 263 features: file size/
+entropy/first bytes + byte histogram; trained on 52k EMBER samples plus 43
+homebrew hard negatives) and writes the probability as `"ember"` on the report's
+file entries (0..1). Model file: `<data>/ember263.bin` (1 MB) — without it the
+guard runs as before (no `ember` field). The hero skyline also gained a small
+satellite. The old bulletin jokes stay (57 per language).
 
 ## New in v1.1.7 (2026-12-28)
 

@@ -22,6 +22,7 @@
 #define _GNU_SOURCE
 #include "guard.h"
 #include "elfscan.h"
+#include "ember.h"
 #include "sha256.h"
 
 #include <ctype.h>
@@ -107,6 +108,8 @@ typedef struct {
     int      cfg;          /* watched config file (not under a root) */
     int      elf;          /* content starts with 0x7f ELF */
     guard_elfinfo *ei;     /* deep ELF inspection (NULL unless analyzed) */
+    float    ember_p;      /* Brother Eye (EMBER263) probability, valid if has_ember */
+    int      has_ember;
 } guard_file;
 
 typedef struct {
@@ -2954,6 +2957,8 @@ static void emit_entry(jbuf *b, const ref_entry *e)
         }
         jb_puts(b, "]}");
     }
+    if (f->has_ember)
+        jb_printf(b, ",\"ember\":%.4f", (double)f->ember_p);
     jb_putc(b, '}');
 }
 
@@ -3119,8 +3124,16 @@ static void walk_file(const char *path, const struct stat *st, guard_list *out)
     progress_bytes(counted);
     if (rc != 0)
         return;
-    if (f.elf && !f.big)
+    if (f.elf && !f.big) {
+        float ep;
+
         f.ei = guard_elf_analyze(path, f.size);
+        ep = guard_ember_file(path, f.size);
+        if (ep >= 0.0f) {
+            f.ember_p = ep;
+            f.has_ember = 1;
+        }
+    }
     if (glist_push(out, &f) != 0) { /* OOM: skip this entry */ }
     guard_elf_free(f.ei);
 }
@@ -4142,6 +4155,7 @@ int guard_init(const guard_options *opt)
             G.sysroot[--l] = '\0';
     }
 
+    guard_ember_configure(G.data_dir);
     snprintf(ini_path, sizeof(ini_path), "%s/guard.ini", G.data_dir);
     ini_load(ini_path);
     if (G.scan_interval_s > 0)

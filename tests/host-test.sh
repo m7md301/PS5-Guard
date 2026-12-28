@@ -69,6 +69,7 @@ AUTO=$((PORT + 4))
 OFF=$((PORT + 5))
 
 mkdir -p "$DATA" "$FIX/homebrew/sub/dir" "$FIX/payloads"
+cp "$ROOT/build/ember263.bin" "$DATA/ember263.bin" 2>/dev/null || true
 printf 'alpha\n' > "$FIX/homebrew/a.txt"
 printf '\177ELF\002\001\001\000' > "$FIX/homebrew/fake.elf"
 head -c 4096 /dev/zero > "$FIX/homebrew/sub/dir/data.bin"
@@ -200,7 +201,7 @@ ST=$(curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$MAIN/api/statu
 if python3 - "$ST" "$MAIN" "$ROOTS" <<'PY'
 import json, sys
 d = json.loads(sys.argv[1]); port = int(sys.argv[2]); roots = sys.argv[3].split(",")
-assert d["ok"] is True and d["version"] == "1.1.7"
+assert d["ok"] is True and d["version"] == "1.2.0"
 assert d["enabled"] is True and d["scanning"] is False
 assert d["has_baseline"] is False and d["baseline_files"] == 0
 assert d["last_scan"]["state"] == "never"
@@ -271,6 +272,8 @@ assert added["a.txt"]["change"] == "added"
 assert added["fake.elf"]["sha256"] == sha_f and added["fake.elf"]["flags"] == ["elf"]
 assert "elf" in added["data.bin"]["flags"]
 assert added["fake.elf"]["big"] is False and added["fake.elf"]["edges"] is False
+assert "ember" in added["fake.elf"] and 0.0 <= float(added["fake.elf"]["ember"]) <= 1.0, added["fake.elf"].get("ember")
+assert "ember" not in added["a.txt"]
 for cf in ("autoload.txt", "pldmgr_config.txt"):
     assert cf in added, (cf, sorted(added))
     assert added[cf]["flags"] == ["autoload-path", "config"], (cf, added[cf]["flags"])
