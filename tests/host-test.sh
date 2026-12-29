@@ -41,6 +41,13 @@ trap cleanup EXIT INT TERM
 pass() { CHECKS=$((CHECKS + 1)); printf '  ok   %s\n' "$1"; }
 bad()  { CHECKS=$((CHECKS + 1)); FAIL=$((FAIL + 1)); printf '  FAIL %s\n' "$1"; }
 
+# A synthetic ELF the guard's EMBER263 model scores as malicious (0.9987):
+# ELF magic + bytes 0..255 repeated. The gate tests need a file Brother Eye
+# would not auto-trust; a tiny ELF stub scores ~0.03 and is trusted instead.
+hot_elf() {
+  { printf '\177ELF\002\001\001\000'; python3 -c 'import sys; sys.stdout.buffer.write(bytes(range(256))*16)'; } > "$1"
+}
+
 # Pick 8 consecutive free 17xxx ports: MAIN, FALLBACK = MAIN+1,
 # AUTO = MAIN+4, OFF = MAIN+5.
 PORT=$(python3 - <<'PY'
@@ -201,7 +208,7 @@ ST=$(curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$MAIN/api/statu
 if python3 - "$ST" "$MAIN" "$ROOTS" <<'PY'
 import json, sys
 d = json.loads(sys.argv[1]); port = int(sys.argv[2]); roots = sys.argv[3].split(",")
-assert d["ok"] is True and d["version"] == "1.2.0"
+assert d["ok"] is True and d["version"] == "1.3.0"
 assert d["enabled"] is True and d["scanning"] is False
 assert d["has_baseline"] is False and d["baseline_files"] == 0
 assert d["last_scan"]["state"] == "never"
@@ -686,7 +693,7 @@ CODE=$(curl -s -H "X-API-Key: $KEY" -o "$WORK/out.json" -w '%{http_code}' -H 'Co
        -d '{"enabled":true}' -X POST "http://127.0.0.1:$MAIN/api/gate")
 if [ "$CODE" = "200" ] && grep -q '^gate=1$' "$DATA/guard.ini"; then pass "POST /api/gate enabled=true -> 200 and gate=1 persisted"; else bad "gate toggle ($CODE)"; fi
 
-printf '\177ELF\002\001\001\000gated' > "$FIX/payloads/gated.elf"
+hot_elf "$FIX/payloads/gated.elf"
 CODE=$(curl -s -H "X-API-Key: $KEY" -o "$WORK/out.json" -w '%{http_code}' -X POST "http://127.0.0.1:$MAIN/api/scan")
 ST=$(wait_scan "$MAIN" 100) || ST=""
 curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$MAIN/api/report" > "$WORK/report-gate.json"
@@ -716,6 +723,30 @@ assert d["gate"]["enabled"] is True
 assert d["alert"]["kind"] == "gate" and d["alert"]["seq"] >= 1 and d["alert"]["count"] == 1, d["alert"]
 PY
 then pass "status: gate enabled + alert raised (kind=gate)"; else bad "gate alert status"; fi
+
+echo "== Brother Eye auto-trust: a benign ELF is trusted, not quarantined =="
+printf '\177ELF\002\001\001\000benign' > "$FIX/payloads/benign.elf"
+BSHA=$(sha256sum "$FIX/payloads/benign.elf" | cut -d' ' -f1)
+CODE=$(curl -s -H "X-API-Key: $KEY" -o "$WORK/out.json" -w '%{http_code}' -X POST "http://127.0.0.1:$MAIN/api/scan")
+ST=$(wait_scan "$MAIN" 100) || ST=""
+curl -s -H "X-API-Key: $KEY" --max-time 5 "http://127.0.0.1:$MAIN/api/report" > "$WORK/report-benign.json"
+if [ "$CODE" = "202" ] && [ -f "$FIX/payloads/benign.elf" ] && python3 - "$WORK/report-benign.json" "$FIX/payloads/benign.elf" "$DATA/rules/local_good.txt" "$BSHA" <<'PY'
+import json, sys, os
+d = json.load(open(sys.argv[1])); p = sys.argv[2]
+lg = open(sys.argv[3]).read(); sha = sys.argv[4]
+assert os.path.exists(p), "gate quarantined a benign ELF"
+assert sha in lg, "benign ELF was not added to local_good"
+assert d["files"] == 6, d["files"]
+ent = {x["path"]: x for x in d.get("added", [])}
+assert p in ent and "known-good" in ent[p]["flags"], ent.get(p, {}).get("flags")
+for f in d["findings"]:
+    if f["id"] in ("PG-002", "PG-004"):
+        assert all(it.get("path") != p for it in f["items"]), f["id"]
+PY
+then pass "gate auto-trust: benign ELF kept, added to local_good, no PG-002/PG-004"; else bad "gate auto-trust"; fi
+rm -f "$FIX/payloads/benign.elf"
+curl -s -o /dev/null -H "X-API-Key: $KEY" -X POST "http://127.0.0.1:$MAIN/api/scan"
+wait_scan "$MAIN" 100 >/dev/null 2>&1 || true
 
 echo "== localhost port probe =="
 curl -s -H "X-API-Key: $KEY" --max-time 10 "http://127.0.0.1:$MAIN/api/ports" > "$WORK/ports.json"
@@ -1072,7 +1103,7 @@ if start_srv "$ELF_PORT" "$WORK/server-bg1.log" --data "$GGDATA" --roots "$GGFIX
   CODEB=$(curl -s -H "X-API-Key: $KEY" -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$ELF_PORT/api/baseline")
   kill "$BG_PID" 2>/dev/null
   wait "$BG_PID" 2>/dev/null
-  printf '\177ELF\002\001\001\000' > "$GGFIX/new.elf"
+  hot_elf "$GGFIX/new.elf"
   sed -i 's/^gate=0$/gate=1/' "$GGDATA/guard.ini"
   if [ "$CODEB" = "200" ] && start_srv "$ELF_PORT" "$WORK/server-bg2.log" --data "$GGDATA" --roots "$GGFIX" --config-paths "" --no-auth --no-autoscan; then
     BG_PID=$LAST_PID
@@ -1104,6 +1135,7 @@ echo
 echo "== findings layer (v1.1) =="
 FDFIX="$WORK/findings/fix"; FDATA="$WORK/findings/data"; FCFG="$SYS/fcfg"
 mkdir -p "$FDFIX/payloads" "$FDFIX/homebrew" "$FCFG"
+mkdir -p "$FDATA"; cp "$ROOT/build/ember263.bin" "$FDATA/ember263.bin" 2>/dev/null || true
 printf 'stable\n' > "$FDFIX/homebrew/tool.txt"
 printf '\177ELF\002\001\001\000' > "$FDFIX/payloads/old.elf"
 printf 'local/old\n' > "$FCFG/autoload.txt"
@@ -1136,6 +1168,7 @@ PYF
   printf 'not an elf\n' > "$FDFIX/homebrew/masq.elf"
   printf '\177ELF\002\001\001\000' > "$FDFIX/homebrew/GoldHEN_v2.0.1b.bin"
   cp "$ELFFIX/risky.elf" "$FDFIX/homebrew/risky.elf"
+  { printf '\177ELF\002\001\001\000'; python3 -c 'import sys; sys.stdout.buffer.write(bytes(range(256))*16)'; } > "$FDFIX/homebrew/hot.elf"
 
   curl -s -o /dev/null -X POST "http://127.0.0.1:$ELF_PORT/api/scan"
   wait_scan "$ELF_PORT" 100 >/dev/null 2>&1 || true
@@ -1145,8 +1178,11 @@ import json, sys
 d = json.load(open(sys.argv[1]))
 f = {x["id"]: x for x in d["findings"]}
 fs = d["findings_summary"]
-for want in ("PG-001", "PG-002", "PG-005", "PG-006", "PG-008", "PG-009", "PG-012", "PG-016"):
+for want in ("PG-001", "PG-002", "PG-005", "PG-006", "PG-008", "PG-009", "PG-012", "PG-016", "PG-018"):
     assert want in f, (want, sorted(f))
+assert f["PG-018"]["severity"] == "high" and f["PG-018"]["count"] == 1, f["PG-018"]["count"]
+assert f["PG-018"]["items"][0]["path"].endswith("/homebrew/hot.elf"), f["PG-018"]["items"][0]["path"]
+assert float(f["PG-018"]["items"][0]["ember"]) >= 0.90, f["PG-018"]["items"][0].get("ember")
 assert f["PG-001"]["severity"] == "critical" and f["PG-001"]["count"] == 1, f["PG-001"]["count"]
 assert f["PG-002"]["severity"] == "high" and f["PG-002"]["count"] == 1, f["PG-002"]["count"]
 assert f["PG-005"]["count"] == 1 and f["PG-008"]["count"] == 1
@@ -1165,13 +1201,13 @@ assert item["path"].endswith("/payloads/new.elf") and item["change"] == "added",
 assert "elf" in item["flags"] and "autoload-path" in item["flags"]
 assert f["PG-001"]["items"][0]["path"].endswith("GoldHEN_v2.0.1b.bin")
 PYG
-  then pass "findings: PG-001/002/005/006/008/009/012/016 fire, severity ordered, bilingual, evidence attached"; else bad "findings catalog match"; fi
+  then pass "findings: PG-001/002/005/006/008/009/012/016/018 fire, severity ordered, bilingual, evidence attached"; else bad "findings catalog match"; fi
 
   CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$ELF_PORT/api/baseline")
   [ "$CODE" = "200" ] && pass "findings: re-baseline after reviewing the changes" || bad "findings rebaseline ($CODE)"
 
   CODE=$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{"enabled":true}' -X POST "http://127.0.0.1:$ELF_PORT/api/gate")
-  printf '\177ELF\002\001\001\000\002' > "$FDFIX/payloads/gated.elf"
+  hot_elf "$FDFIX/payloads/gated.elf"
   curl -s -o /dev/null -X POST "http://127.0.0.1:$ELF_PORT/api/scan"
   wait_scan "$ELF_PORT" 100 >/dev/null 2>&1 || true
   curl -s --max-time 5 "http://127.0.0.1:$ELF_PORT/api/report" > "$WORK/report-find2.json"

@@ -144,6 +144,25 @@ def _wfm_download(wfm, path, timeout=60):
     return urllib.request.urlopen(wfm.rstrip("/") + "/api/download?id=" + str(tid), timeout=timeout).read()
 
 
+def benign_by_ember(finding):
+    """True when every evidence item of a finding carries a Brother Eye score
+    under 0.30 (the model's benign line). Such a finding stays in the report
+    and the dashboard, but does not raise an alert."""
+    items = finding.get("items") or []
+    if not items:
+        return False
+    for it in items:
+        e = it.get("ember")
+        if e is None:
+            return False
+        try:
+            if float(e) >= 0.30:
+                return False
+        except (TypeError, ValueError):
+            return False
+    return True
+
+
 def ember_labels(cfg, selected):
     """Classify the ELF items of new findings with the EMBER2024 ELF model.
 
@@ -275,9 +294,13 @@ def run(cfg, state):
                                             int(f.get("count", 0)))): f
                              for f in findings or []}
                     selected = []
+                    quiet = 0
                     for key in sig[:6]:
                         if key in by_id:
                             f = by_id[key]
+                            if benign_by_ember(f):
+                                quiet += 1
+                                continue
                             selected.append(f)
                             lines.append("• " + describe_finding(f))
                             for it in (f.get("items") or [])[:3]:
@@ -288,8 +311,11 @@ def run(cfg, state):
                     if extra > 0:
                         lines.append("• … و%d نتيجة أخرى" % extra)
                     lines.extend(ember_labels(cfg, selected))
-                    body = "\n".join(x for x in lines if x)
-                    alerts.append("ALERT: 🔔 PS5 Guard: نتائج عالية/حرجة جديدة:\n" + body)
+                    if quiet:
+                        state["benign_suppressed"] = int(state.get("benign_suppressed", 0)) + quiet
+                    if lines:
+                        body = "\n".join(x for x in lines if x)
+                        alerts.append("ALERT: 🔔 PS5 Guard: نتائج عالية/حرجة جديدة:\n" + body)
                 else:
                     alerts.append("ALERT: ✅ PS5 Guard: ما عادت فيه نتائج عالية/حرجة.")
                 state["sig"] = sig

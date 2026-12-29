@@ -3256,9 +3256,15 @@ typedef struct {
     char id[64];
 } gate_item;
 
+/* Brother Eye (EMBER263) probability below which the gate trusts a file
+ * instead of quarantining it (the model's "benign" line, see docs). */
+#define GATE_EMBER_BENIGN 0.30f
+
 /* Optional autoload gate: move new/changed unverified ELF/script payloads in
  * autoload paths into quarantine before the report is built. Requires a
- * baseline (first run never modifies anything). Caller holds no MU. */
+ * baseline (first run never modifies anything). Caller holds no MU.
+ * An ELF that Brother Eye scores below GATE_EMBER_BENIGN is trusted with
+ * guard_trust_add() and stays in place (v1.3.0). */
 static size_t gate_filter(guard_list *cur, const guard_list *base,
                           int has_base, const ruleset *bad,
                           const ruleset *good, gate_item *items, size_t max)
@@ -3286,6 +3292,23 @@ static size_t gate_filter(guard_list *cur, const guard_list *base,
         if (old && !file_changed(f, old)) {
             i++;
             continue;
+        }
+        /* Brother Eye gates the gate: an ELF the EMBER263 model scores
+         * benign is trusted and left where it is, so a homebrew update's
+         * new hash does not end up quarantined (and alerted) every time. */
+        if (f->elf && f->has_ember && f->ember_p < GATE_EMBER_BENIGN) {
+            int  added = 0;
+            char terr[200] = "";
+
+            if (guard_trust_add(f->sha, "good", "Brother Eye: gate auto-trust",
+                                &added, terr, sizeof(terr)) == 0) {
+                guard_log("gate: %s benign (Brother Eye %.4f), trusted instead of quarantined",
+                          f->path, f->ember_p);
+                i++;
+                continue;
+            }
+            guard_log("gate: %s benign (Brother Eye %.4f) but could not be trusted: %s",
+                      f->path, f->ember_p, terr);
         }
         {
             char id[64] = "", err[200] = "";
@@ -3331,7 +3354,7 @@ typedef struct {
 /* Rule order = output order = severity order (critical first). IDs are
  * stable; docs/THREAT_MODEL.md maps each one to the threat it covers. */
 enum {
-    FR_KNOWN_BAD = 0, FR_NEW_ELF_AL, FR_CHG_ELF_AL, FR_GATE, FR_LOAD_LIST,
+    FR_KNOWN_BAD = 0, FR_NEW_ELF_AL, FR_CHG_ELF_AL, FR_GATE, FR_EMBER_BAD, FR_LOAD_LIST,
     FR_NEW_SCRIPT_AL, FR_CHG_SCRIPT_AL, FR_OTHER_CONFIG, FR_ELF_RISK_NEW,
     FR_ELF_RISK_CHG, FR_ELF_WX_NOIMP, FR_ELF_NET, FR_AL_REMOVED,
     FR_CONFIG_REMOVED, FR_BASE_OLD, FR_MASQUERADE, FR_NO_BASELINE,
@@ -3386,6 +3409,17 @@ static const finding_def FINDS[FR_COUNT] = {
         "هذه الملفات كانت ستُشغَّل تلقائيًا عند الإقلاع؛ البوابة أوقفتها قبل التنفيذ، لكن أحدًا أنشأها أو عدّلها.",
         "Open the quarantine list (reason: gate) and review names and hashes. Restore and trust only what you recognize; otherwise delete.",
         "افتح قائمة الحجر (السبب: gate) وراجع الأسماء والهاشات. استعد ووثق فقط ما تعرفه، وإلا فاحذفه."
+    },
+    {
+        "PG-018", "code", 3,
+        "Brother Eye classified an ELF as malicious",
+        "Brother Eye صنّف ملف ELF خبيثًا",
+        "A new or changed ELF file that the on-console EMBER263 model scores 0.90 or more (malicious).",
+        "ملف ELF جديد أو متغيّر يعطيه نموذج EMBER263 على الكونسول 0.90 أو أكثر (خبيث).",
+        "The classifier reads the file's structure and bytes (nothing is run). A score this high is what the model gives known malware; it is a second opinion beside the hash lists.",
+        "المصنّف يقرأ بنية الملف وبايتاته (بدون تشغيل أي شيء)، وهذه النتيجة هي ما يعطيه النموذج للبرمجيات الخبيثة المعروفة؛ رأي ثانٍ بجانب قوائم الهاش.",
+        "Do not trust or run this file. Check where it came from, and quarantine it if you did not expect it.",
+        "لا تثق بهذا الملف ولا تشغّله. راجع مصدره، واحجره إذا لم تكن تتوقعه."
     },
     {
         "PG-005", "config", 3,
@@ -3559,6 +3593,9 @@ static int finding_match(int rule, const ref_entry *e)
     case FR_CHG_ELF_AL:
         return chg && (fl & GF_ELF) && (fl & GF_AUTOLOAD) &&
                !(fl & GF_KNOWN_GOOD);
+    case FR_EMBER_BAD:
+        return (added || chg) && (fl & GF_ELF) && !(fl & GF_KNOWN_GOOD) &&
+               f->has_ember && f->ember_p >= 0.90f;
     case FR_NEW_SCRIPT_AL:
         return added && (fl & GF_SCRIPT) && (fl & GF_AUTOLOAD) &&
                !(fl & GF_KNOWN_GOOD);

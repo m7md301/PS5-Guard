@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/logo.png" width="120" alt="PS5 Guard logo"></p>
 
-# PS5 Guard — v1.2.0 “Watchtower”
+# PS5 Guard — v1.3.0 “Brother Eye decides”
 
 An intruder & tamper detector for modified PS5 consoles (FW 13.60, Y2JB, OnionHEN /
 etaHEN, ShadowMount+). It snapshots the homebrew folders and watch-listed config
@@ -24,7 +24,23 @@ bilingual Arabic/English web UI with a Gotham City theme. Full plan in `PLAN.md`
   with one tap.
 - **Security docs:** [`SECURITY.md`](SECURITY.md) (reporting, posture, release
   integrity) and [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) (assets, adversaries,
-  full detection catalog PG-001..PG-017, residual risks).
+  full detection catalog PG-001..PG-018, residual risks).
+
+## New in v1.3.0 (2026-12-29)
+
+**Brother Eye now decides, not only reports.**
+
+- **Gate auto-trust:** when the gate would quarantine a new/changed ELF in an autoload
+  path, it first asks the EMBER263 model. A score under 0.30 is benign: the file is
+  added to `local_good` (trusted) and stays where it is — no quarantine, no alert.
+  For example a PRISM update's new `ps5sd-fan.elf` hash (score ~0.0001) no longer gets
+  quarantined on every update. Higher scores are quarantined as before.
+- **New rule PG-018 (high):** a new/changed ELF the model scores ≥ 0.90 (malicious)
+  raises a finding; the item carries its `ember` value. So a suspicious file outside
+  the autoload paths now reaches the alerts even when the static score is low.
+- The relay drops a finding from the alert when every one of its items has an `ember`
+  score under 0.30 (labels stay in the report).
+- Host tests: 75 checks (gate auto-trust, PG-018, plus the previous suite).
 
 ## New in v1.2.0 (2026-12-28)
 
@@ -89,8 +105,8 @@ reporting behaviour changed.
 ## New in v1.1.0 (2026-12-26)
 
 ### 1) Findings layer — from raw diffs to explained findings
-Every report now carries `findings[]` + `findings_summary` produced by 17 deterministic
-rules (`PG-001..PG-017`; catalog in `docs/THREAT_MODEL.md`). Each finding has an id,
+Every report now carries `findings[]` + `findings_summary` produced by 18 deterministic
+rules (`PG-001..PG-018`; catalog in `docs/THREAT_MODEL.md`). Each finding has an id,
 severity (`critical`/`high`/`medium`/`low`/`info`), category
 (`integrity`/`persistence`/`config`/`code`/`hygiene`), bilingual `title`, `what`, `why`
 and `check`, a `count`, and up to 24 evidence items (path, sha256, change, flags, ELF
@@ -117,7 +133,7 @@ usual live alert. `POST /api/schedule {"interval_s":N}` persists the value;
 `relay/guard-relay.py` is a read-only pull relay for a second host (a VPS): it alerts
 once on new/changed high+critical findings, baseline changes, scan errors and guard
 silence, and once on recovery. `SECURITY.md` and `docs/THREAT_MODEL.md` document the
-threat model and the full rule catalog. The host test suite grew from 61 to 74 checks.
+threat model and the full rule catalog. The host test suite grew from 61 to 75 checks.
 
 ## New in v1.0 (v0.4 + v0.5 plan items)
 
@@ -355,7 +371,7 @@ attached to its report entry as `elf`:
 cd projects/ps5-guard
 make            # ps5-guard.elf (PS5_PAYLOAD_SDK, default /opt/ps5-payload-sdk)
 make host       # build/guard-host (Linux, same sources with -DHOST_BUILD)
-make test       # full HTTP test suite + python3 asserts (PASS — 61 checks)
+make test       # full HTTP test suite + python3 asserts (PASS — 75 checks)
 ```
 
 `make` embeds `web/index.html` (full UI + base64 logo) via
@@ -562,7 +578,7 @@ Screenshots in `docs/screenshots/` (v0.3.1 UI; capture fresh ones for v1.0.0):
 ## Tests (`make test`)
 
 `tests/host-test.sh` runs `build/guard-host` on `127.0.0.1:17xxx` with temporary
-data and fixtures and verifies **74 checks** through curl + python3:
+data and fixtures and verifies **75 checks** through curl + python3:
 
 1. Auth: 32-hex `api_key`; `/api/auth` public; 401 without key; wrong login 401; login
    sets `Set-Cookie` (`HttpOnly`, `SameSite=Strict`); cookie and `?key=` work;
@@ -613,7 +629,7 @@ data and fixtures and verifies **74 checks** through curl + python3:
 27. v1.1 UI markers: findings card, evidence block, copy/download buttons, schedule
     select, `buildReportMarkdown` present in the embedded page.
 
-Total: **74 checks**.
+Total: **75 checks**.
 
 ## Contributing suspicious samples
 

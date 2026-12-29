@@ -1,6 +1,6 @@
 # PS5 Guard — Threat Model & Detection Catalog
 
-Version 1.2.0 · 2026-12-28 · companion to [`SECURITY.md`](../SECURITY.md)
+Version 1.3.0 · 2026-12-29 · companion to [`SECURITY.md`](../SECURITY.md)
 
 ## 1. What PS5 Guard is
 
@@ -21,7 +21,7 @@ It has three layers:
    gate that moves new/changed unverified ELF/script files from autoload paths into
    quarantine before they run.
 
-**v1.1 adds the analysis layer:** deterministic finding rules (`PG-001..PG-017`) with
+**v1.1 adds the analysis layer:** deterministic finding rules (`PG-001..PG-018`) with
 severity, bilingual explanation (*what / why / check*), evidence items, a JSON
 summary, and an AI-ready Markdown export rendered client-side. Scheduled scans let the
 guard run by itself.
@@ -86,6 +86,7 @@ when a baseline exists; a first scan reports only `PG-017`.
 | PG-003 | high | persistence | Changed ELF in autoload path, not known-good | A2 |
 | PG-004 | high | persistence | Boot gate quarantined new/changed unverified ELF/script | A1 |
 | PG-005 | high | config | `autoload.txt` changed vs baseline | A3 |
+| PG-018 | high | code | New/changed ELF that Brother Eye (EMBER263) scores ≥ 0.90 | A1/A2 |
 | PG-006 | medium | persistence | New `.sh/.py/.js` in autoload path, not known-good | A1 |
 | PG-007 | medium | persistence | Changed script in autoload path | A2 |
 | PG-008 | medium | config | Other watched config changed | A3 |
@@ -115,7 +116,9 @@ Notes:
 - **Quarantine:** moves a file out of a scan root into `<data>/quarantine/<id>/`
   (reversible). Manual or gate-initiated. The guard only *reads* everything else.
 - **Gate:** limited to new/changed unverified ELF/script files in autoload paths and
-  requires a baseline. `known-good` files are skipped.
+  requires a baseline. `known-good` files are skipped. Since v1.3.0 an ELF that
+  Brother Eye scores under 0.30 is **trusted instead of quarantined** (the gate's
+  auto-trust; the hash goes to `local_good`).
 - **Scheduled scans (v1.1):** `scan_interval` seconds (0 = off). Runs while
   `enabled=1`, a baseline exists and no scan is running; origin `sched`; alerts as a
   background scan. No external scheduler required.
@@ -157,9 +160,9 @@ record of finding state.
 
 ## 9. Verification
 
-- `make test` → 74 checks driving the real host binary over HTTP: auth, scan/diff,
-  deep ELF fixtures, gate, boot gate, known-bad name patterns, findings catalog
-  expectations (PG-001/002/004/005/006/008/009/012/016/017), schedule + counters +
+- `make test` → 75 checks driving the real host binary over HTTP: auth, scan/diff,
+  deep ELF fixtures, gate + Brother Eye auto-trust, boot gate, known-bad name patterns, findings catalog
+  expectations (PG-001/002/004/005/006/008/009/012/016/017/018), schedule + counters +
   validation, UI markers.
 - `make` → ELF payload (ps5-payload-sdk, LLVM 18); release publishes its SHA-256.
 - Bilingual UI checked in an isolated Chrome (desktop 1280 / mobile 390): findings
