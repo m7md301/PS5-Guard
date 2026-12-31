@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/logo.png" width="120" alt="PS5 Guard logo"></p>
 
-# PS5 Guard — v1.3.0 “Brother Eye decides”
+# PS5 Guard — v1.4.0 “Brother Eye sees more”
 
 An intruder & tamper detector for modified PS5 consoles (FW 13.60, Y2JB, OnionHEN /
 etaHEN, ShadowMount+). It snapshots the homebrew folders and watch-listed config
@@ -25,6 +25,24 @@ bilingual Arabic/English web UI with a Gotham City theme. Full plan in `PLAN.md`
 - **Security docs:** [`SECURITY.md`](SECURITY.md) (reporting, posture, release
   integrity) and [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) (assets, adversaries,
   full detection catalog PG-001..PG-018, residual risks).
+
+## New in v1.4.0 (2026-12-31)
+
+**696-feature Brother Eye.**
+
+- The C classifier now extracts the full EMBER 696-feature ELF prefix:
+  general 7 + byte histogram 256 + byte/entropy histogram 256 + string stats
+  177 (numstrings, avlength, printables, printable histogram, entropy and 77
+  regex counts ported from `thrember.StringExtractor`).
+- Loads `ember696.bin` when present, otherwise keeps using the legacy
+  `ember263.bin` (the 263 path is unchanged). Model header must match the
+  feature count.
+- Model: `ember696_hn_full.model` trained on EMBER2024 + all 253 SHA-verified
+  PS5 homebrew ELFs (sample weight 5): test AUC .99313, TPR@1%FPR .8803,
+  evasive challenge detection 62.7% @0.30 vs 54.2% for the deployed 263 model;
+  repo-grouped 5-fold OOF PS5 only flags one project cluster (webkit-installer).
+- Parity: C feature vectors reproduce `thrember` per-feature (<1e-4 prob, max
+  diff 5e-5) and the host test suite still passes 75 checks.
 
 ## New in v1.3.0 (2026-12-29)
 

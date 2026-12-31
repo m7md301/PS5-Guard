@@ -68,11 +68,16 @@ PS5 hard negatives: sample weight 5.
 - `~/.cache/ps5-guard-ai/ps5_model_run/metrics_table.json`
 - scripts: `ai/collect_corpus.py`, `ai/train_ps5_ember.py`
 
-## Next
+## Port status (v1.4.0)
 
-- Port 696 feature extraction (byteentropy 256 + strings 177) to C in the
-  payload (current `src/ember.c` computes only the 263 prefix).
-- Until then the relay's `ai/ember_classify.py` (full 696 via thrember) is the
-  only place that can use the 696 model.
+- `src/ember.c` now extracts all 696 features in C (byteentropy + strings
+  with the 77 thrember regex counts); parity vs Python `thrember` is < 1e-4
+  probability (max 5e-5) and 75 host tests pass.
+- The guard prefers `ember696.bin`, falls back to `ember263.bin`.
+- A 519-feature ablation (general+hist+byteentropy, no strings) was much
+  worse on evasive ELF (AUC .9898, challenge@0.30 .549) — strings matter.
+- Console: the 253-ELF corpus scan and 10,210-file boot scan complete with
+  the 696 model (60.3 s vs 53.3 s with 263); binary/model installed in the
+  autoload slot, active after the next reboot.
 - Remaining big wins: hash reputation lookup (VT/MalwareBazaar), YARA rules,
-  binary diff, LLM triage — see chat plan of 2026-12-31.
+  binary diff, LLM triage.

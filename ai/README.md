@@ -34,3 +34,11 @@ probability as `"ember"` (0..1) on the report's file entries.
    sample_weight 5 for the hard negatives → save `ember263_hn.model`.
 2. `python3 ai/export_model.py ember263_hn.model build/ember263.bin`
 3. `make` (the model is a runtime data file, not embedded in the ELF).
+
+
+## 696-feature model (v1.4.0)
+
+`src/ember.c` now extracts the full 696-column EMBER prefix (adds byte/entropy
+histogram and string stats). The guard prefers `ember696.bin` and falls back to
+`ember263.bin`. The 696 model lives in `~/.cache/ps5-guard-ai/ps5_model_run/`;
+see `EXPERIMENT-2026-12-31-ps5-corpus.md` for the corpus and metrics.
