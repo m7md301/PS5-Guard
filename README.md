@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/logo.png" width="120" alt="PS5 Guard logo"></p>
 
-# PS5 Guard — v1.4.0 “Brother Eye sees more”
+# PS5 Guard — v1.4.1 “Brother Eye sees more”
 
 An intruder & tamper detector for modified PS5 consoles (FW 13.60, Y2JB, OnionHEN /
 etaHEN, ShadowMount+). It snapshots the homebrew folders and watch-listed config
@@ -25,6 +25,15 @@ bilingual Arabic/English web UI with a Gotham City theme. Full plan in `PLAN.md`
 - **Security docs:** [`SECURITY.md`](SECURITY.md) (reporting, posture, release
   integrity) and [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) (assets, adversaries,
   full detection catalog PG-001..PG-018, residual risks).
+
+## New in v1.4.1 (2026-12-31)
+
+- **UI hotfix:** a missing comma in the English Brother Eye bulletin jokes
+  (introduced in 1.1.6) made the embedded script fail to parse with
+  `SyntaxError: Unexpected string`; the whole dashboard stayed at
+  «جارٍ الاتصال» with no cards. Added the comma; the embedded JS now passes
+  `node --check` and the dashboard loads.
+- No other changes.
 
 ## New in v1.4.0 (2026-12-31)
 
