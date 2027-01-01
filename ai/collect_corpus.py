@@ -10,7 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 KG = ROOT / "rules" / "known_good.txt"
-CACHE = Path("/home/admin/.cache/ps5-guard-ai")
+CACHE = Path.home() / ".cache" / "ps5-guard-ai"
 OUT = CACHE / "ps5_elfs"
 OUT.mkdir(parents=True, exist_ok=True)
 MANIFEST = OUT / "manifest.jsonl"

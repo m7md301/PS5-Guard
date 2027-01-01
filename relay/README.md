@@ -7,13 +7,13 @@ it never posts to the guard and never touches the console filesystem.
 
 ## Setup
 
-1. Create the config file (chmod 600), e.g. `/home/admin/.openclaw/guard-relay.json`:
+1. Create the config file (chmod 600), e.g. `~/.openclaw/guard-relay.json`:
 
    ```json
    {
-     "url": "http://100.67.205.82:8081",
+     "url": "http://<console-ip>:8081",
      "api_key": "<api_key from /data/ps5guard/guard.ini>",
-     "state": "/home/admin/.openclaw/guard-relay-state.json",
+     "state": "<home>/.openclaw/guard-relay-state.json",
      "down_after": 3,
      "severities": ["critical", "high"]
    }
@@ -25,7 +25,7 @@ it never posts to the guard and never touches the console filesystem.
 2. Run once to seed state (silent), then run on a schedule:
 
    ```sh
-   python3 relay/guard-relay.py --config /home/admin/.openclaw/guard-relay.json
+   python3 relay/guard-relay.py --config ~/.openclaw/guard-relay.json
    ```
 
 3. Hook it to a scheduler. With OpenClaw, a scheduled agent turn can run the script

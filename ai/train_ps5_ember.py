@@ -6,7 +6,7 @@ import numpy as np
 import lightgbm as lgb
 from sklearn.metrics import roc_auc_score, roc_curve
 
-CACHE = Path("/home/admin/.cache/ps5-guard-ai")
+CACHE = Path.home() / ".cache" / "ps5-guard-ai"
 OUT = CACHE / "ps5_model_run"
 OUT.mkdir(exist_ok=True)
 

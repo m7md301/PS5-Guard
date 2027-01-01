@@ -211,7 +211,7 @@ def find_guard(wfm, guard_hint, key):
 
 def main():
     ap = argparse.ArgumentParser(description="Refresh PS5 Guard known-good rules on the console")
-    ap.add_argument("--wfm", default=os.environ.get("GUARD_WFM", "http://100.67.205.82:8888"))
+    ap.add_argument("--wfm", default=os.environ.get("GUARD_WFM", "http://<console-ip>:8888"))
     ap.add_argument("--guard", default=os.environ.get("GUARD_API", ""), help="Guard base URL (auto-detected if omitted)")
     ap.add_argument("--skip-fetch", action="store_true", help="use the current rules/known_good.txt")
     ap.add_argument("--no-upload", action="store_true", help="only fetch + validate locally")

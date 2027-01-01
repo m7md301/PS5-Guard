@@ -17,7 +17,7 @@ import json
 import os
 import sys
 
-MODEL = os.environ.get("EMBER_MODEL", "/home/admin/.cache/ps5-guard-ai/EMBER2024_ELF.model")
+MODEL = os.environ.get("EMBER_MODEL", os.path.expanduser("~/.cache/ps5-guard-ai/EMBER2024_ELF.model"))
 
 
 def main(paths):

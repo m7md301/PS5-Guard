@@ -13,11 +13,11 @@ What it alerts on (printed as `ALERT: ...` lines, one event per run):
 
 The first successful run only records state (no alert storm).
 
-Config (JSON, chmod 0600), default /home/admin/.openclaw/guard-relay.json:
+Config (JSON, chmod 0600), default ~/.openclaw/guard-relay.json:
   {
-    "url": "http://100.67.205.82:8081",
+    "url": "http://<console-ip>:8081",
     "api_key": "<guard api_key from /data/ps5guard/guard.ini>",
-    "state": "/home/admin/.openclaw/guard-relay-state.json",   (optional)
+    "state": "<home>/.openclaw/guard-relay-state.json",   (optional)
     "down_after": 3,                                          (optional)
     "severities": ["critical", "high"]                        (optional)
     "triage": {"enabled": true, "model": "deepseek-v4.1-flash"}   (optional AI triage)
@@ -39,7 +39,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-DEFAULT_CONFIG = "/home/admin/.openclaw/guard-relay.json"
+DEFAULT_CONFIG = str(Path.home() / ".openclaw" / "guard-relay.json")
 TIMEOUT = 12
 
 
@@ -111,9 +111,9 @@ def describe_finding(f, want_ar=True):
 
 EMBER_DEFAULTS = {
     "enabled": False,
-    "python": "/home/admin/.cache/ps5-guard-ai/venv/bin/python",
-    "script": "/home/admin/.openclaw/workspace/projects/ps5-guard/ai/ember_classify.py",
-    "wfm": "http://100.67.205.82:8888",
+    "python": str(Path.home() / ".cache" / "ps5-guard-ai" / "venv" / "bin" / "python"),
+    "script": str(Path.home() / ".openclaw" / "workspace" / "projects" / "ps5-guard" / "ai" / "ember_classify.py"),
+    "wfm": "http://<console-ip>:8888",
     "max_files": 4,
     "max_bytes": 48 * 1024 * 1024,
     "timeout": 120,
